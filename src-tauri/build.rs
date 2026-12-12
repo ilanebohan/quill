@@ -5,11 +5,11 @@ use std::error::Error;
 
 /// Commandes Tauri de Quill. Chaque commande listée ici reçoit des permissions
 /// `allow-<commande>` / `deny-<commande>` générées : elle n'est alors appelable que depuis une
-/// fenêtre dont une capability (`capabilities/`) l'autorise explicitement.
+/// webview dont une capability (`capabilities/`) l'autorise explicitement.
 ///
-/// La liste est vide tant que Quill n'a aucune commande. Une commande ajoutée au code DOIT
-/// être ajoutée ici, sinon Tauri la laisserait appelable sans passer par les capabilities.
-const APP_COMMANDS: &[&str] = &[];
+/// Une commande ajoutée au code DOIT être ajoutée ici, sinon Tauri la laisserait appelable sans
+/// passer par les capabilities.
+const APP_COMMANDS: &[&str] = &["navigate", "go_back", "go_forward", "reload"];
 
 // `main` renvoie un `Result` : en cas d'erreur, cargo affiche le message et le build échoue,
 // sans `unwrap` ni `panic!`.

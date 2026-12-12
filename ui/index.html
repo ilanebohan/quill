@@ -5,10 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Quill</title>
     <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>Quill</h1>
-    </main>
+    <nav class="bar" aria-label="Navigation">
+      <button id="back" type="button" title="Précédent" aria-label="Précédent">&larr;</button>
+      <button id="forward" type="button" title="Suivant" aria-label="Suivant">&rarr;</button>
+      <button id="reload" type="button" title="Recharger" aria-label="Recharger">&#x21bb;</button>
+      <form id="address-form" class="address" role="search">
+        <input
+          id="address"
+          type="text"
+          name="address"
+          aria-label="Adresse ou recherche"
+          placeholder="Adresse ou recherche"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="2048"
+        />
+      </form>
+    </nav>
   </body>
 </html>

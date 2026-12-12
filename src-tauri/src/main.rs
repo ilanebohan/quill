@@ -3,6 +3,9 @@
 // En release sous Windows, ne pas ouvrir de console à côté de la fenêtre.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
+mod commands;
+
 use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
@@ -11,7 +14,22 @@ fn main() -> ExitCode {
     init_tracing();
 
     // `generate_context!` lit `tauri.conf.json` à la compilation et embarque l'interface (`ui/`).
-    match tauri::Builder::default().run(tauri::generate_context!()) {
+    let result = tauri::Builder::default()
+        // La fenêtre n'est pas déclarée dans `tauri.conf.json` : elle est construite ici, avec
+        // ses deux webviews (barre d'adresse et page).
+        .setup(|app| {
+            browser::open_main_window(app.handle())?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::navigate,
+            commands::go_back,
+            commands::go_forward,
+            commands::reload,
+        ])
+        .run(tauri::generate_context!());
+
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "Quill n'a pas pu démarrer");

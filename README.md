@@ -6,7 +6,10 @@ Navigateur web open source, rapide et sobre en mémoire, construit avec [Tauri v
 (Rust + webview du système). Aucune IA native : un module IA optionnel, désactivé par défaut, viendra
 plus tard.
 
-> Statut : squelette du projet. La fenêtre affiche une page vide.
+> Statut : un seul onglet. Une barre en haut (précédent, suivant, recharger, champ d'adresse) et la
+> page web en dessous. Taper une adresse l'ouvre, taper du texte lance une recherche DuckDuckGo.
+>
+> ![Quill : barre d'adresse et page](docs/images/address_bar.png)
 
 ## Prérequis (Windows)
 
@@ -29,8 +32,8 @@ Pas de Node ni de npm : l'interface est en HTML/CSS statique dans `ui/`.
 | Dossier | Rôle |
 |---|---|
 | `crates/quill-core` | Logique pure de Quill, testable sans webview |
-| `src-tauri` | Application Tauri (fenêtre, configuration, icônes) |
-| `ui` | Interface de Quill (HTML/CSS, aucun script distant) |
+| `src-tauri` | Application Tauri (fenêtre, webviews, commandes, capabilities, icônes) |
+| `ui` | Barre d'adresse de Quill (HTML/CSS/JS local, aucun script distant) |
 
 ## Lancer en développement
 
