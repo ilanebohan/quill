@@ -17,10 +17,14 @@ const APP_COMMANDS: &[&str] = &[
     "tab_open",
     "tab_close",
     "tab_activate",
-    "history_panel",
+    "set_panel",
     "history_list",
     "history_delete",
     "history_clear",
+    "ai_settings_get",
+    "ai_settings_set",
+    "ai_key_set",
+    "ai_key_delete",
 ];
 
 // `main` renvoie un `Result` : en cas d'erreur, cargo affiche le message et le build échoue,

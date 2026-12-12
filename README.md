@@ -3,8 +3,7 @@
 [![CI](https://github.com/ilanebohan/quill/actions/workflows/ci.yml/badge.svg)](https://github.com/ilanebohan/quill/actions/workflows/ci.yml)
 
 Navigateur web open source, rapide et sobre en mémoire, construit avec [Tauri v2](https://v2.tauri.app/)
-(Rust + webview du système). Aucune IA native : un module IA optionnel, désactivé par défaut, viendra
-plus tard.
+(Rust + webview du système). Aucune IA native : un module IA optionnel, désactivé par défaut, où chacun branche sa propre clé.
 
 > Statut : une barre en haut (précédent, suivant, recharger, champ d'adresse) et la page web en
 > dessous. Taper une adresse l'ouvre, taper du texte lance une recherche DuckDuckGo.
@@ -16,6 +15,12 @@ plus tard.
 > Historique : bouton horloge (Ctrl+H) pour ouvrir le panneau, recherche, clic pour rouvrir une
 > page, croix pour supprimer une entrée, « Tout effacer » avec confirmation. Gardé 90 jours, en
 > local uniquement (`history.sqlite3` dans le dossier de données de Quill), jamais envoyé.
+>
+> Réglages IA : bouton engrenage pour ouvrir le panneau. Le module IA est désactivé par défaut ;
+> on y choisit un fournisseur (OpenAI, Anthropic, Gemini, ou Ollama en local) et un modèle, et on
+> enregistre sa propre clé API, rangée dans le trousseau du système (Gestionnaire
+> d'identification sous Windows), jamais dans un fichier ni renvoyée à l'interface. Les réglages
+> (sans clé) sont dans `settings.json`. Aucun appel au fournisseur pour l'instant.
 >
 > ![Quill : onglets, barre d'adresse et page](docs/images/tabs.png)
 
@@ -41,7 +46,7 @@ Pas de Node ni de npm : l'interface est en HTML/CSS statique dans `ui/`.
 |---|---|
 | `crates/quill-core` | Logique pure de Quill, testable sans webview |
 | `src-tauri` | Application Tauri (fenêtre, webviews, commandes, capabilities, icônes) |
-| `ui` | Onglets, barre d'adresse et panneau d'historique de Quill (HTML/CSS/JS local, aucun script distant) |
+| `ui` | Onglets, barre d'adresse, panneaux d'historique et de réglages IA de Quill (HTML/CSS/JS local, aucun script distant) |
 
 ## Lancer en développement
 

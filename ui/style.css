@@ -193,10 +193,10 @@ body.loading .address input {
 }
 
 /* ---------------------------------------------------------------------------------------- */
-/* Panneau d'historique                                                                      */
+/* Panneaux (historique, réglages IA)                                                        */
 /* ---------------------------------------------------------------------------------------- */
 
-.history {
+.panel {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -204,11 +204,11 @@ body.loading .address input {
   font-size: 14px;
 }
 
-.history[hidden] {
+.panel[hidden] {
   display: none;
 }
 
-.history-header {
+.panel-header {
   flex: none;
   display: flex;
   align-items: center;
@@ -217,13 +217,13 @@ body.loading .address input {
   border-bottom: 1px solid var(--border);
 }
 
-.history-header h1 {
+.panel-header h1 {
   margin: 0 8px 0 0;
   font-size: 18px;
   font-weight: 600;
 }
 
-.history-header input {
+.history .panel-header input {
   box-sizing: border-box;
   flex: 1;
   max-width: 480px;
@@ -236,12 +236,12 @@ body.loading .address input {
   font: inherit;
 }
 
-.history-header input:focus {
+.history .panel-header input:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
 
-.history button {
+.panel button {
   height: 30px;
   padding: 0 12px;
   border: 1px solid var(--border);
@@ -252,11 +252,11 @@ body.loading .address input {
   cursor: pointer;
 }
 
-.history button:hover {
+.panel button:hover {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
-#history-close {
+.panel .panel-close {
   margin-left: auto;
   width: 30px;
   padding: 0;
@@ -264,7 +264,7 @@ body.loading .address input {
   font-size: 18px;
 }
 
-.history button.danger {
+.panel button.danger {
   border-color: var(--error);
   color: var(--error);
 }
@@ -378,4 +378,104 @@ body.loading .address input {
 
 .history-more[hidden] {
   display: none;
+}
+
+/* ---------------------------------------------------------------------------------------- */
+/* Panneau des réglages IA                                                                   */
+/* ---------------------------------------------------------------------------------------- */
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
+  padding: 16px;
+}
+
+.settings-body p {
+  margin: 0;
+}
+
+.settings-intro,
+.settings-note {
+  color: var(--muted);
+}
+
+.settings-note[hidden],
+.settings-key[hidden],
+.settings-warning[hidden] {
+  display: none;
+}
+
+.settings-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.settings-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.settings-warning p {
+  flex-basis: 100%;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-row > span {
+  flex: none;
+  width: 90px;
+}
+
+.settings-row input,
+.settings-row select {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.settings-row input:focus,
+.settings-row select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.settings-row input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.settings-key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-status:empty {
+  display: none;
+}
+
+.settings-status.error {
+  color: var(--error);
 }

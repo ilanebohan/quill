@@ -7,16 +7,16 @@
 //! La liste des onglets ([`Tabs`]) est rangée dans l'état de l'application derrière un
 //! `Mutex`. Règle : on ne touche jamais à un webview en tenant le verrou (voir [`with_tabs`]).
 //!
-//! Le panneau d'historique est affiché par la barre elle-même : quand il est ouvert, le webview
-//! `ui` occupe toute la fenêtre et l'onglet actif est caché (voir [`set_history_panel`]).
+//! Les panneaux (historique, réglages IA) sont affichés par la barre elle-même : quand l'un
+//! d'eux est ouvert, le webview `ui` occupe toute la fenêtre et l'onglet actif est caché (voir
+//! [`set_panel`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use quill_core::history::{EntryId, VisitUrl, sanitize_url};
 use quill_core::tabs::{BLANK_URL, CloseOutcome, Tab, TabId, Tabs, TabsError, VisitNumber};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PageLoadPayload};
 use tauri::window::WindowBuilder;
 use tauri::{
@@ -47,8 +47,18 @@ const INITIAL_HEIGHT: f64 = 800.0;
 /// fait à la fois.
 type SharedTabs = Mutex<Tabs>;
 
+/// Panneau affiché à la place de la page. Sérialisé en `"history"` ou `"settings"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Panel {
+    /// L'historique.
+    History,
+    /// Les réglages IA.
+    Settings,
+}
+
 /// Verrou de la vue : un seul changement de ce qui est affiché (afficher un onglet, cacher les
-/// autres, ouvrir ou fermer le panneau d'historique) à la fois.
+/// autres, ouvrir, changer ou fermer un panneau) à la fois.
 ///
 /// Le verrou est tenu pendant des appels aux webviews, qui attendent le thread principal : il ne
 /// doit donc jamais être pris sur le thread principal (sinon blocage définitif), sauf au
@@ -57,10 +67,25 @@ type SharedTabs = Mutex<Tabs>;
 #[derive(Default)]
 struct ViewLock {
     lock: Mutex<()>,
-    /// Vrai quand le panneau d'historique est ouvert. Modifié seulement sous `lock`, mais lu
-    /// sans lui par [`relayout`], qui tourne sur le thread principal. `AtomicBool` : un booléen
-    /// lisible et modifiable par plusieurs threads sans verrou.
-    history_panel: AtomicBool,
+    /// Le panneau ouvert (`None` : aucun, la page est visible). Modifié seulement sous `lock`,
+    /// mais lu sans lui par [`relayout`], qui tourne sur le thread principal : d'où un second
+    /// `Mutex`, tenu le temps d'une lecture ou d'un échange, jamais pendant un appel à un
+    /// webview (il ne peut donc pas bloquer le thread principal).
+    panel: Mutex<Option<Panel>>,
+}
+
+impl ViewLock {
+    /// Le panneau ouvert.
+    fn panel(&self) -> Option<Panel> {
+        *self.panel.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remplace le panneau ouvert par `panel` et renvoie l'ancien.
+    fn swap_panel(&self, panel: Option<Panel>) -> Option<Panel> {
+        let mut slot = self.panel.lock().unwrap_or_else(PoisonError::into_inner);
+        // `std::mem::replace` : met la nouvelle valeur et rend l'ancienne, en une opération.
+        std::mem::replace(&mut slot, panel)
+    }
 }
 
 /// Erreur d'une opération sur la fenêtre ou les onglets.
@@ -256,9 +281,9 @@ fn show_tab<R: Runtime>(app: &AppHandle<R>, id: TabId, focus: Focus) -> Result<(
     // On affiche le nouvel onglet avant de cacher l'ancien : pas de flash de fond vide.
     shown.set_bounds(page.into())?;
     shown.show()?;
-    // Changer d'onglet ferme le panneau d'historique : la barre reprend sa hauteur, après
+    // Changer d'onglet ferme le panneau ouvert : la barre reprend sa hauteur, après
     // l'affichage de l'onglet (qui la recouvre déjà) pour éviter un flash.
-    let panel_closed = view.history_panel.swap(false, Ordering::SeqCst);
+    let panel_closed = view.swap_panel(None).is_some();
     if panel_closed {
         shrink_ui(app, bar);
     }
@@ -287,22 +312,23 @@ fn show_tab<R: Runtime>(app: &AppHandle<R>, id: TabId, focus: Focus) -> Result<(
         send_to_ui(app, &json);
     }
     if panel_closed {
-        send_panel_state(app, false);
+        send_panel_state(app, None);
     }
     Ok(())
 }
 
-/// Ouvre (`open` vrai) ou ferme le panneau d'historique.
+/// Ouvre le panneau `panel` (historique ou réglages), ou ferme le panneau ouvert (`None`).
 ///
-/// Ouvrir : la barre (`ui`) occupe toute la fenêtre et l'onglet actif est caché. Fermer :
-/// l'onglet actif réapparaît (sans rechargement) et la barre reprend sa hauteur. Sous le verrou
-/// de la vue, comme un changement d'onglet. Ne pas appeler sur le thread principal.
+/// Ouvrir : la barre (`ui`) occupe toute la fenêtre et l'onglet actif est caché. Passer d'un
+/// panneau à l'autre ne bouge aucun webview. Fermer : l'onglet actif réapparaît (sans
+/// rechargement) et la barre reprend sa hauteur. Sous le verrou de la vue, comme un changement
+/// d'onglet. Ne pas appeler sur le thread principal.
 ///
 /// # Errors
 ///
 /// Renvoie une erreur si la fenêtre, la barre ou l'onglet actif est introuvable, ou si Tauri
 /// refuse de les déplacer.
-pub fn set_history_panel<R: Runtime>(app: &AppHandle<R>, open: bool) -> Result<(), BrowserError> {
+pub fn set_panel<R: Runtime>(app: &AppHandle<R>, panel: Option<Panel>) -> Result<(), BrowserError> {
     let view = app
         .try_state::<ViewLock>()
         .ok_or(BrowserError::StateMissing)?;
@@ -314,8 +340,9 @@ pub fn set_history_panel<R: Runtime>(app: &AppHandle<R>, open: bool) -> Result<(
     let (bar, page) = window_layout(&window)?;
     // L'état change avant les webviews : un `relayout` qui passe entre deux appels place déjà
     // la barre selon le nouvel état.
-    let was_open = view.history_panel.swap(open, Ordering::SeqCst);
-    if was_open != open {
+    let previous = view.swap_panel(panel);
+    let open = panel.is_some();
+    if previous.is_some() != open {
         // Le bloc `(|| { ... })()` regroupe les appels pour attraper la première erreur.
         let moved = (|| -> Result<(), BrowserError> {
             if open {
@@ -332,8 +359,8 @@ pub fn set_history_panel<R: Runtime>(app: &AppHandle<R>, open: bool) -> Result<(
         })();
         if let Err(error) = moved {
             // Retour à l'ancien état, et la barre le garde aussi.
-            view.history_panel.store(was_open, Ordering::SeqCst);
-            send_panel_state(app, was_open);
+            view.swap_panel(previous);
+            send_panel_state(app, previous);
             return Err(error);
         }
         let focus = if open {
@@ -346,7 +373,7 @@ pub fn set_history_panel<R: Runtime>(app: &AppHandle<R>, open: bool) -> Result<(
         }
     }
     // Renvoyé même sans changement : la barre a pu perdre l'état (rechargée, par exemple).
-    send_panel_state(app, open);
+    send_panel_state(app, panel);
     Ok(())
 }
 
@@ -359,10 +386,10 @@ fn shrink_ui<R: Runtime>(app: &AppHandle<R>, bar: Bounds) {
     }
 }
 
-/// Dit à la barre si le panneau d'historique est ouvert (`{"panel":true}`).
-fn send_panel_state<R: Runtime, M: Manager<R>>(manager: &M, open: bool) {
+/// Dit à la barre quel panneau est ouvert (`{"panel":"history"}`, `{"panel":null}`).
+fn send_panel_state<R: Runtime, M: Manager<R>>(manager: &M, panel: Option<Panel>) {
     if let Some(json) = to_json(&UiUpdate {
-        panel: Some(open),
+        panel: Some(PanelUpdate(panel)),
         ..UiUpdate::default()
     }) {
         send_to_ui(manager, &json);
@@ -476,14 +503,14 @@ fn ui_builder<R: Runtime>(app: &AppHandle<R>) -> WebviewBuilder<R> {
         })
         .on_page_load(|webview, payload| {
             // La barre vient d'être (re)chargée : elle ne connaît pas encore les onglets, ni
-            // l'état du panneau d'historique.
+            // le panneau ouvert.
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 send_full_state(&webview, Focus::Unchanged);
-                let panel_open = webview
+                let panel = webview
                     .try_state::<ViewLock>()
-                    .is_some_and(|view| view.history_panel.load(Ordering::SeqCst));
-                if panel_open {
-                    send_panel_state(&webview, true);
+                    .and_then(|view| view.panel());
+                if panel.is_some() {
+                    send_panel_state(&webview, panel);
                 }
             }
         })
@@ -813,10 +840,17 @@ struct UiUpdate<'a> {
     // `Not::not(&false)` vaut vrai : le champ n'est envoyé que s'il vaut `true`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     focus: bool,
-    /// État du panneau d'historique (ouvert ou fermé), envoyé seulement quand il change.
+    /// Panneau ouvert, envoyé seulement quand il change (`None` : rien d'écrit).
     #[serde(skip_serializing_if = "Option::is_none")]
-    panel: Option<bool>,
+    panel: Option<PanelUpdate>,
 }
+
+/// Le panneau ouvert, tel qu'envoyé à la barre : `"history"`, `"settings"` ou `null` (fermé).
+///
+/// Un type à part plutôt qu'un `Option<Option<Panel>>` dans [`UiUpdate`], difficile à lire :
+/// une struct à un seul champ s'écrit en JSON comme ce champ.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct PanelUpdate(Option<Panel>);
 
 /// La liste complète des onglets, sérialisée pour la barre.
 fn full_state_json(tabs: &Tabs, focus: Focus) -> Option<String> {
@@ -881,7 +915,7 @@ fn relayout<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>) {
     // Lecture sans verrou (voir `ViewLock`) : on est sur le thread principal.
     let panel_open = window
         .try_state::<ViewLock>()
-        .is_some_and(|view| view.history_panel.load(Ordering::SeqCst));
+        .is_some_and(|view| view.panel().is_some());
     let ui_bounds = if panel_open {
         full_window(bar, page_bounds)
     } else {
@@ -935,7 +969,7 @@ fn layout(window: LogicalSize<f64>) -> (Bounds, Bounds) {
 }
 
 /// Toute la fenêtre : la place de la barre et de la page réunies (barre agrandie pour le
-/// panneau d'historique).
+/// panneau ouvert).
 fn full_window(bar: Bounds, page: Bounds) -> Bounds {
     Bounds {
         position: bar.position,
@@ -989,8 +1023,9 @@ pub fn reload<R: Runtime>(app: &AppHandle<R>) -> Result<(), BrowserError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Focus, UI_HEIGHT, UiUpdate, full_state_json, full_window, is_navigation_allowed,
-        is_ui_navigation_allowed, layout, tab_id_from_label, tab_label, window_title,
+        Focus, Panel, PanelUpdate, UI_HEIGHT, UiUpdate, full_state_json, full_window,
+        is_navigation_allowed, is_ui_navigation_allowed, layout, tab_id_from_label, tab_label,
+        window_title,
     };
     use quill_core::tabs::{TabId, Tabs};
     use tauri::{LogicalSize, Url};
@@ -1103,10 +1138,36 @@ mod tests {
     #[test]
     fn panel_state_is_sent_alone() {
         let update = UiUpdate {
-            panel: Some(true),
+            panel: Some(PanelUpdate(Some(Panel::History))),
             ..UiUpdate::default()
         };
-        assert_eq!(serde_json::to_string(&update).unwrap(), r#"{"panel":true}"#);
+        assert_eq!(
+            serde_json::to_string(&update).unwrap(),
+            r#"{"panel":"history"}"#
+        );
+        let update = UiUpdate {
+            panel: Some(PanelUpdate(Some(Panel::Settings))),
+            ..UiUpdate::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&update).unwrap(),
+            r#"{"panel":"settings"}"#
+        );
+        let update = UiUpdate {
+            panel: Some(PanelUpdate(None)),
+            ..UiUpdate::default()
+        };
+        assert_eq!(serde_json::to_string(&update).unwrap(), r#"{"panel":null}"#);
+    }
+
+    #[test]
+    fn panel_names_are_parsed_strictly() {
+        let parse = |json| serde_json::from_str::<Option<Panel>>(json);
+        assert_eq!(parse(r#""history""#).unwrap(), Some(Panel::History));
+        assert_eq!(parse(r#""settings""#).unwrap(), Some(Panel::Settings));
+        assert_eq!(parse("null").unwrap(), None);
+        assert!(parse(r#""History""#).is_err());
+        assert!(parse(r#""devtools""#).is_err());
     }
 
     #[test]

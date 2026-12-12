@@ -37,11 +37,19 @@
         aria-controls="history-panel"
         aria-expanded="false"
       >&#x1F552;&#xFE0E;</button>
+      <button
+        id="settings-toggle"
+        type="button"
+        title="Réglages IA"
+        aria-label="Réglages IA"
+        aria-controls="settings-panel"
+        aria-expanded="false"
+      >&#x2699;&#xFE0E;</button>
     </nav>
-    <!-- Panneau d'historique : visible seulement quand Rust agrandit ce webview à toute la
-         fenêtre (et cache la page). Rempli par app.js avec textContent uniquement. -->
-    <section id="history-panel" class="history" aria-label="Historique" hidden>
-      <header class="history-header">
+    <!-- Panneaux (historique, réglages IA) : visibles seulement quand Rust agrandit ce webview à
+         toute la fenêtre (et cache la page). Remplis par app.js avec textContent uniquement. -->
+    <section id="history-panel" class="panel history" aria-label="Historique" hidden>
+      <header class="panel-header">
         <h1>Historique</h1>
         <input
           id="history-search"
@@ -53,7 +61,7 @@
           maxlength="200"
         />
         <button id="history-clear" type="button">Tout effacer</button>
-        <button id="history-close" type="button" title="Fermer (Échap)" aria-label="Fermer l'historique">&times;</button>
+        <button id="history-close" type="button" class="panel-close" title="Fermer (Échap)" aria-label="Fermer l'historique">&times;</button>
       </header>
       <div id="history-confirm" class="history-confirm" role="alertdialog" aria-labelledby="history-confirm-text" hidden>
         <span id="history-confirm-text">Effacer tout l'historique ? Cette action est définitive.</span>
@@ -64,6 +72,70 @@
       <div class="history-scroll">
         <ol id="history-list" class="history-list"></ol>
         <button id="history-more" type="button" class="history-more" hidden>Afficher plus</button>
+      </div>
+    </section>
+    <!-- Réglages IA. Les maxlength sont le double des limites de Rust : un texte trop long
+         arrive entier à Rust, qui le refuse, au lieu d'être coupé en silence.
+         Aucune clé n'est jamais renvoyée par Rust : le champ de clé ne sert qu'à
+         en envoyer une, et il est vidé juste après. -->
+    <section id="settings-panel" class="panel settings" aria-label="Réglages IA" hidden>
+      <header class="panel-header">
+        <h1>Réglages IA</h1>
+        <button id="settings-close" type="button" class="panel-close" title="Fermer (Échap)" aria-label="Fermer les réglages">&times;</button>
+      </header>
+      <div class="settings-body">
+        <p class="settings-intro">
+          Le module IA est optionnel et désactivé par défaut. Tu utilises ta propre clé ; rien n'est
+          envoyé sans action de ta part.
+        </p>
+        <label class="settings-switch">
+          <input id="ai-enabled" type="checkbox" />
+          <span>Activer le module IA</span>
+        </label>
+        <div id="ai-warning" class="settings-warning" role="alertdialog" aria-labelledby="ai-warning-text" hidden>
+          <p id="ai-warning-text">
+            Quand tu poses une question, son texte part chez le fournisseur choisi. Rien n'est
+            envoyé sans action de ta part.
+          </p>
+          <button id="ai-warning-yes" type="button">Activer</button>
+          <button id="ai-warning-no" type="button">Annuler</button>
+        </div>
+        <label class="settings-row">
+          <span>Fournisseur</span>
+          <select id="ai-provider">
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="gemini">Gemini</option>
+            <option value="ollama">Ollama (local)</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span>Modèle</span>
+          <input id="ai-model" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" />
+        </label>
+        <div id="ai-key-section" class="settings-key">
+          <p>Clé API : <span id="ai-key-status">aucune clé</span></p>
+          <form id="ai-key-form" class="settings-row">
+            <input
+              id="ai-key"
+              type="password"
+              aria-label="Nouvelle clé API"
+              placeholder="Coller une clé API"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="1024"
+            />
+            <button type="submit">Enregistrer la clé</button>
+            <button id="ai-key-delete" type="button" class="danger" hidden>Supprimer la clé</button>
+          </form>
+          <p class="settings-note">
+            La clé est rangée dans le trousseau du système (Gestionnaire d'identification sous
+            Windows), jamais dans un fichier. Elle n'est plus jamais affichée.
+          </p>
+        </div>
+        <p id="ai-local-note" class="settings-note" hidden>Ollama tourne sur ta machine : pas de clé.</p>
+        <p id="settings-status" class="settings-status" role="status"></p>
       </div>
     </section>
   </body>

@@ -1,4 +1,4 @@
-// Barre de Quill : rangée d'onglets, barre d'adresse et panneau d'historique.
+// Barre de Quill : rangée d'onglets, barre d'adresse, panneaux d'historique et de réglages IA.
 //
 // Envoie les actions à Rust (commandes Tauri) et affiche l'état que Rust lui pousse via
 // `window.quillUi.update(...)`. Rust reste la seule source de vérité : cette page ne fait
@@ -44,8 +44,8 @@ form.addEventListener("submit", (event) => {
       // Le champ perd le focus : la prochaine mise à jour d'URL pourra s'y afficher.
       field.blur();
       // La page demandée s'ouvre derrière le panneau : on le ferme pour la montrer.
-      if (panelOpen) {
-        run("history_panel", { open: false });
+      if (currentPanel !== null) {
+        run("set_panel", { panel: null });
       }
     })
     .catch((error) => {
@@ -208,7 +208,7 @@ document.addEventListener("keydown", (event) => {
   } else if (event.key === "Tab") {
     activateNeighbour(event.shiftKey ? -1 : 1);
   } else if (key === "h" && !event.shiftKey) {
-    run("history_panel", { open: !panelOpen });
+    togglePanel("history");
   } else {
     return;
   }
@@ -216,16 +216,64 @@ document.addEventListener("keydown", (event) => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// Panneaux
+// ---------------------------------------------------------------------------------------------
+//
+// Rust ouvre, change et ferme les panneaux (il agrandit ce webview et cache la page), puis
+// envoie `{ panel: "history" | "settings" | null }`. Un seul panneau à la fois.
+
+/** Panneau ouvert par Rust : `"history"`, `"settings"` ou `null`. */
+let currentPanel = null;
+
+/** Ouvre le panneau `name`, ou le ferme s'il est déjà ouvert. */
+function togglePanel(name) {
+  run("set_panel", { panel: currentPanel === name ? null : name });
+}
+
+/** Applique le panneau envoyé par Rust. */
+function setPanel(name) {
+  if (name === currentPanel) {
+    return;
+  }
+  const previous = currentPanel;
+  currentPanel = name;
+  if (previous === "history") {
+    closeHistory();
+  } else if (previous === "settings") {
+    closeSettings();
+  }
+  if (name === "history") {
+    openHistory();
+  } else if (name === "settings") {
+    openSettings();
+  }
+}
+
+// Échap : annule la confirmation affichée, sinon ferme le panneau.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || currentPanel === null) {
+    return;
+  }
+  event.preventDefault();
+  if (currentPanel === "history" && !confirmBox.hidden) {
+    showConfirm(false);
+  } else if (currentPanel === "settings" && !warningBox.hidden) {
+    cancelEnable();
+  } else {
+    run("set_panel", { panel: null });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
 // Panneau d'historique
 // ---------------------------------------------------------------------------------------------
 //
-// Rust ouvre et ferme le panneau (il agrandit ce webview et cache la page), puis envoie
-// `{ panel: true|false }`. Les titres et URL viennent des pages visitées : ils sont posés avec
-// `textContent` uniquement, et une entrée n'est pas un lien `<a href>` : un clic passe par la
-// commande `navigate`, qui revalide l'adresse en Rust.
+// Les titres et URL viennent des pages visitées : ils sont posés avec `textContent`
+// uniquement, et une entrée n'est pas un lien `<a href>` : un clic passe par la commande
+// `navigate`, qui revalide l'adresse en Rust.
 
-const panel = document.getElementById("history-panel");
-const panelToggle = document.getElementById("history-toggle");
+const historyPanel = document.getElementById("history-panel");
+const historyToggle = document.getElementById("history-toggle");
 const search = document.getElementById("history-search");
 const historyList = document.getElementById("history-list");
 const historyStatus = document.getElementById("history-status");
@@ -233,8 +281,6 @@ const moreButton = document.getElementById("history-more");
 const clearButton = document.getElementById("history-clear");
 const confirmBox = document.getElementById("history-confirm");
 
-/** Vrai quand Rust a ouvert le panneau. */
-let panelOpen = false;
 /** Curseur de la page suivante (renvoyé tel quel à Rust), `null` s'il n'y en a pas. */
 let nextCursor = null;
 /** Numéro de la dernière requête : une réponse plus ancienne arrivée en retard est ignorée. */
@@ -277,7 +323,7 @@ function createEntryElement(entry) {
   open.title = entry.url;
   open.addEventListener("click", () => {
     invoke("navigate", { input: entry.url })
-      .then(() => run("history_panel", { open: false }))
+      .then(() => run("set_panel", { panel: null }))
       .catch((error) => {
         console.warn("navigate", error);
         setStatus("Cette page n'a pas pu être ouverte.");
@@ -328,7 +374,7 @@ function loadEntries(reset) {
   moreButton.disabled = true;
   invoke("history_list", { query: query || null, before })
     .then((page) => {
-      if (number !== requestNumber || !panelOpen) {
+      if (number !== requestNumber || currentPanel !== "history") {
         return;
       }
       const elements = page.entries.map(createEntryElement);
@@ -369,34 +415,35 @@ function showConfirm(visible) {
   }
 }
 
-/** Applique l'état du panneau envoyé par Rust. */
-function setPanel(open) {
-  if (open === panelOpen) {
-    return;
-  }
-  panelOpen = open;
-  panel.hidden = !open;
-  panelToggle.setAttribute("aria-expanded", open ? "true" : "false");
+/** Affiche le panneau d'historique (ouvert par Rust) et charge la première page. */
+function openHistory() {
+  historyPanel.hidden = false;
+  historyToggle.setAttribute("aria-expanded", "true");
   showConfirm(false);
   clearTimeout(searchTimer);
   // Toute réponse encore en route est périmée.
   requestNumber += 1;
-  if (open) {
-    search.value = "";
-    loadEntries(true);
-    search.focus();
-  } else {
-    // Rien n'est gardé une fois le panneau fermé.
-    historyList.replaceChildren();
-    nextCursor = null;
-    moreButton.hidden = true;
-    setStatus("");
-  }
+  search.value = "";
+  loadEntries(true);
+  search.focus();
 }
 
-panelToggle.addEventListener("click", () => run("history_panel", { open: !panelOpen }));
+/** Cache le panneau d'historique. Rien n'est gardé une fois le panneau fermé. */
+function closeHistory() {
+  historyPanel.hidden = true;
+  historyToggle.setAttribute("aria-expanded", "false");
+  showConfirm(false);
+  clearTimeout(searchTimer);
+  requestNumber += 1;
+  historyList.replaceChildren();
+  nextCursor = null;
+  moreButton.hidden = true;
+  setStatus("");
+}
+
+historyToggle.addEventListener("click", () => togglePanel("history"));
 document.getElementById("history-close").addEventListener("click", () => {
-  run("history_panel", { open: false });
+  run("set_panel", { panel: null });
 });
 moreButton.addEventListener("click", () => loadEntries(false));
 search.addEventListener("input", () => {
@@ -421,17 +468,225 @@ document.getElementById("history-confirm-yes").addEventListener("click", () => {
     });
 });
 
-// Échap : annule la confirmation si elle est affichée, sinon ferme le panneau.
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !panelOpen) {
+// ---------------------------------------------------------------------------------------------
+// Panneau des réglages IA
+// ---------------------------------------------------------------------------------------------
+//
+// Rust ne renvoie jamais une clé : seulement, par fournisseur, si une clé est enregistrée
+// (`has_key`). Le champ de clé ne sert qu'à en envoyer une (`ai_key_set`) ; il est vidé juste
+// après l'envoi, réussi ou non, et à la fermeture du panneau.
+
+const settingsPanel = document.getElementById("settings-panel");
+const settingsToggle = document.getElementById("settings-toggle");
+const enabledBox = document.getElementById("ai-enabled");
+const warningBox = document.getElementById("ai-warning");
+const providerSelect = document.getElementById("ai-provider");
+const modelField = document.getElementById("ai-model");
+const keySection = document.getElementById("ai-key-section");
+const keyStatus = document.getElementById("ai-key-status");
+const keyForm = document.getElementById("ai-key-form");
+const keyField = document.getElementById("ai-key");
+const keyDelete = document.getElementById("ai-key-delete");
+const localNote = document.getElementById("ai-local-note");
+const settingsStatus = document.getElementById("settings-status");
+
+/** Dernier état reçu de Rust : `{ enabled, provider, model, providers, keyring_available }`. */
+let settings = null;
+
+/** Message sous les réglages ; `error` : affiché en rouge. */
+function setSettingsStatus(text, error) {
+  settingsStatus.textContent = text;
+  settingsStatus.classList.toggle("error", Boolean(error));
+}
+
+/** Texte d'erreur pour une erreur de commande `{ kind, reason? }`. */
+function settingsErrorText(error) {
+  const reasons = {
+    model_length: "Le nom du modèle doit faire de 1 à 100 caractères.",
+    model_character: "Le nom du modèle contient un caractère interdit.",
+    key_length: "La clé doit faire de 8 à 512 caractères.",
+    key_character: "La clé contient un caractère interdit (espace, accent...).",
+    key_not_needed: "Ce fournisseur n'utilise pas de clé.",
+  };
+  if (error && error.kind === "invalid_setting") {
+    return reasons[error.reason] ?? "Réglage refusé.";
+  }
+  if (error && error.kind === "keyring") {
+    return "Le trousseau du système est indisponible.";
+  }
+  return "Les réglages n'ont pas pu être enregistrés.";
+}
+
+/** Informations du fournisseur `name` envoyées par Rust, ou `undefined`. */
+function providerInfo(name) {
+  return settings?.providers?.find((item) => item.provider === name);
+}
+
+/** Met à jour la partie « clé » selon le fournisseur choisi dans la liste. */
+function renderKey() {
+  const info = providerInfo(providerSelect.value);
+  const needsKey = info ? info.needs_key : true;
+  keySection.hidden = !needsKey;
+  localNote.hidden = needsKey;
+  if (!needsKey) {
     return;
   }
-  event.preventDefault();
-  if (!confirmBox.hidden) {
-    showConfirm(false);
-  } else {
-    run("history_panel", { open: false });
+  if (settings && !settings.keyring_available) {
+    keyStatus.textContent = "trousseau indisponible";
+    keyDelete.hidden = true;
+    return;
   }
+  const hasKey = Boolean(info?.has_key);
+  keyStatus.textContent = hasKey ? "clé enregistrée" : "aucune clé";
+  keyDelete.hidden = !hasKey;
+}
+
+/** Recopie l'état reçu de Rust dans le formulaire. */
+function renderSettings() {
+  enabledBox.checked = settings.enabled;
+  providerSelect.value = settings.provider;
+  modelField.value = settings.model;
+  modelField.setAttribute("aria-invalid", "false");
+  renderKey();
+}
+
+/** Recharge l'état depuis Rust (à l'ouverture et après un changement de clé). */
+function loadSettings() {
+  return invoke("ai_settings_get")
+    .then((view) => {
+      if (currentPanel !== "settings") {
+        return;
+      }
+      settings = view;
+      renderSettings();
+      if (!view.keyring_available) {
+        setSettingsStatus("Le trousseau du système est indisponible.", true);
+      }
+    })
+    .catch((error) => setSettingsStatus(settingsErrorText(error), true));
+}
+
+/** Envoie les réglages du formulaire à Rust (`enabled` : valeur à enregistrer). */
+function saveSettings(enabled) {
+  // État pas encore reçu : enregistrer maintenant écraserait les réglages par des valeurs
+  // incomplètes (le module pourrait être désactivé à tort).
+  if (settings === null) {
+    return Promise.resolve();
+  }
+  const wanted = { enabled, provider: providerSelect.value, model: modelField.value };
+  return invoke("ai_settings_set", wanted)
+    .then(() => {
+      // Panneau fermé entre-temps (`settings` remis à `null`) : rien à afficher.
+      if (currentPanel !== "settings" || settings === null) {
+        return;
+      }
+      // Rust a validé et enregistré : `model` est accepté tel que tapé (espaces retirés).
+      settings = { ...settings, ...wanted, model: wanted.model.trim() };
+      renderSettings();
+      setSettingsStatus("Réglages enregistrés.");
+    })
+    .catch((error) => {
+      if (currentPanel !== "settings" || settings === null) {
+        return;
+      }
+      if (error && error.kind === "invalid_setting") {
+        modelField.setAttribute("aria-invalid", "true");
+      }
+      // Le formulaire revient au dernier état enregistré, sauf le modèle à corriger.
+      enabledBox.checked = Boolean(settings?.enabled);
+      setSettingsStatus(settingsErrorText(error), true);
+    });
+}
+
+/** Affiche ou cache l'avertissement d'activation. */
+function showWarning(visible) {
+  warningBox.hidden = !visible;
+  enabledBox.disabled = visible;
+  if (visible) {
+    document.getElementById("ai-warning-no").focus();
+  }
+}
+
+/** Annule l'activation en cours (avertissement refusé). */
+function cancelEnable() {
+  showWarning(false);
+  enabledBox.checked = false;
+}
+
+/** Affiche le panneau des réglages (ouvert par Rust) et charge l'état. */
+function openSettings() {
+  settingsPanel.hidden = false;
+  settingsToggle.setAttribute("aria-expanded", "true");
+  showWarning(false);
+  setSettingsStatus("");
+  keyField.value = "";
+  loadSettings();
+  enabledBox.focus();
+}
+
+/** Cache le panneau des réglages. Le champ de clé est vidé. */
+function closeSettings() {
+  settingsPanel.hidden = true;
+  settingsToggle.setAttribute("aria-expanded", "false");
+  showWarning(false);
+  keyField.value = "";
+  settings = null;
+  setSettingsStatus("");
+}
+
+settingsToggle.addEventListener("click", () => togglePanel("settings"));
+document.getElementById("settings-close").addEventListener("click", () => {
+  run("set_panel", { panel: null });
+});
+
+enabledBox.addEventListener("change", () => {
+  if (enabledBox.checked) {
+    // Activer : l'avertissement d'abord, l'enregistrement seulement après « Activer ».
+    showWarning(true);
+  } else {
+    // Désactiver : immédiat. Les clés restent dans le trousseau.
+    saveSettings(false);
+  }
+});
+document.getElementById("ai-warning-yes").addEventListener("click", () => {
+  showWarning(false);
+  saveSettings(true);
+});
+document.getElementById("ai-warning-no").addEventListener("click", cancelEnable);
+
+providerSelect.addEventListener("change", () => {
+  // Nouveau fournisseur : son modèle proposé.
+  modelField.value = providerInfo(providerSelect.value)?.default_model ?? "";
+  renderKey();
+  saveSettings(Boolean(settings?.enabled));
+});
+modelField.addEventListener("input", () => modelField.setAttribute("aria-invalid", "false"));
+modelField.addEventListener("change", () => saveSettings(Boolean(settings?.enabled)));
+
+keyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const provider = providerSelect.value;
+  const key = keyField.value;
+  // Vidé tout de suite : la clé ne reste pas affichée (même masquée) pendant l'envoi.
+  keyField.value = "";
+  if (!key) {
+    return;
+  }
+  invoke("ai_key_set", { provider, key })
+    .then(() => {
+      setSettingsStatus("Clé enregistrée dans le trousseau du système.");
+      return loadSettings();
+    })
+    .catch((error) => setSettingsStatus(settingsErrorText(error), true));
+});
+
+keyDelete.addEventListener("click", () => {
+  invoke("ai_key_delete", { provider: providerSelect.value })
+    .then(() => {
+      setSettingsStatus("Clé supprimée.");
+      return loadSettings();
+    })
+    .catch((error) => setSettingsStatus(settingsErrorText(error), true));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -444,11 +699,11 @@ window.quillUi = {
    * - liste complète `{ tabs: [{ id, title, loading }], active, url?, title?, loading?, focus? }`
    *   (l'URL, le titre et le chargement sont ceux de l'onglet actif) ;
    * - un seul onglet `{ tab, url?, title?, loading? }` ;
-   * - l'état du panneau d'historique `{ panel }`.
+   * - le panneau ouvert `{ panel: "history" | "settings" | null }`.
    */
   update(state) {
-    if (typeof state.panel === "boolean") {
-      setPanel(state.panel);
+    if ("panel" in state) {
+      setPanel(state.panel === "history" || state.panel === "settings" ? state.panel : null);
       return;
     }
     if (Array.isArray(state.tabs)) {
