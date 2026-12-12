@@ -13,6 +13,10 @@ plus tard.
 > molette (Ctrl+W) pour fermer, Ctrl+Tab / Ctrl+Maj+Tab pour passer de l'un à l'autre. Les liens
 > `target=_blank` et `window.open` s'ouvrent dans un nouvel onglet. 100 onglets au plus.
 >
+> Historique : bouton horloge (Ctrl+H) pour ouvrir le panneau, recherche, clic pour rouvrir une
+> page, croix pour supprimer une entrée, « Tout effacer » avec confirmation. Gardé 90 jours, en
+> local uniquement (`history.sqlite3` dans le dossier de données de Quill), jamais envoyé.
+>
 > ![Quill : onglets, barre d'adresse et page](docs/images/tabs.png)
 
 ## Prérequis (Windows)
@@ -37,7 +41,7 @@ Pas de Node ni de npm : l'interface est en HTML/CSS statique dans `ui/`.
 |---|---|
 | `crates/quill-core` | Logique pure de Quill, testable sans webview |
 | `src-tauri` | Application Tauri (fenêtre, webviews, commandes, capabilities, icônes) |
-| `ui` | Onglets et barre d'adresse de Quill (HTML/CSS/JS local, aucun script distant) |
+| `ui` | Onglets, barre d'adresse et panneau d'historique de Quill (HTML/CSS/JS local, aucun script distant) |
 
 ## Lancer en développement
 

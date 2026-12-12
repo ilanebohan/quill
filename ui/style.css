@@ -7,6 +7,7 @@
   --border: #c8c8c8;
   --accent: #3b6fd8;
   --error: #c62828;
+  --muted: #5f6368;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -17,10 +18,12 @@
     --border: #4a4b4f;
     --accent: #8ab4f8;
     --error: #f28b82;
+    --muted: #9aa0a6;
   }
 }
 
-/* Le webview "ui" fait 80 px de haut (fixé par Rust) : onglets (36 px) puis barre (44 px). */
+/* Le webview "ui" fait 80 px de haut (fixé par Rust) : onglets (36 px) puis barre (44 px).
+   Panneau d'historique ouvert : Rust l'agrandit à toute la fenêtre, le panneau prend le reste. */
 html,
 body {
   margin: 0;
@@ -187,4 +190,192 @@ body.loading .address input {
 .address input[aria-invalid="true"] {
   border-color: var(--error);
   outline-color: var(--error);
+}
+
+/* ---------------------------------------------------------------------------------------- */
+/* Panneau d'historique                                                                      */
+/* ---------------------------------------------------------------------------------------- */
+
+.history {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+}
+
+.history[hidden] {
+  display: none;
+}
+
+.history-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-header h1 {
+  margin: 0 8px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.history-header input {
+  box-sizing: border-box;
+  flex: 1;
+  max-width: 480px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--field-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.history-header input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.history button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.history button:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+#history-close {
+  margin-left: auto;
+  width: 30px;
+  padding: 0;
+  border: none;
+  font-size: 18px;
+}
+
+.history button.danger {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.history-confirm {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-confirm[hidden] {
+  display: none;
+}
+
+.history-status {
+  flex: none;
+  margin: 8px 16px 0;
+  color: var(--muted);
+}
+
+.history-status:empty {
+  display: none;
+}
+
+/* Seule la liste défile : l'en-tête et la confirmation restent visibles. */
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.history-list {
+  margin: 0;
+  padding: 4px 8px;
+  list-style: none;
+}
+
+.history-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+}
+
+.history-entry:hover {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.history .history-open {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "title time"
+    "url   time";
+  column-gap: 12px;
+  padding: 6px 8px;
+  border: none;
+  text-align: left;
+}
+
+.history-open .entry-title,
+.history-open .entry-url {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.history-open .entry-title {
+  grid-area: title;
+}
+
+.history-open .entry-url {
+  grid-area: url;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history-open .entry-time {
+  grid-area: time;
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history .history-delete {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  font-size: 16px;
+  opacity: 0.6;
+}
+
+.history .history-delete:hover {
+  opacity: 1;
+}
+
+.history-more {
+  align-self: center;
+  margin: 8px 0 16px;
+}
+
+.history-more[hidden] {
+  display: none;
 }

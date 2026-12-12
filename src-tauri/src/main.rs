@@ -5,6 +5,7 @@
 
 mod browser;
 mod commands;
+mod history;
 
 use std::process::ExitCode;
 
@@ -18,6 +19,8 @@ fn main() -> ExitCode {
         // La fenêtre n'est pas déclarée dans `tauri.conf.json` : elle est construite ici, avec
         // ses webviews (la barre et un webview par onglet).
         .setup(|app| {
+            // Avant la fenêtre : les onglets enregistrent leurs visites dès le premier chargement.
+            history::open_in_background(app.handle());
             browser::open_main_window(app.handle())?;
             Ok(())
         })
@@ -29,6 +32,10 @@ fn main() -> ExitCode {
             commands::tab_open,
             commands::tab_close,
             commands::tab_activate,
+            commands::history_panel,
+            commands::history_list,
+            commands::history_delete,
+            commands::history_clear,
         ])
         .run(tauri::generate_context!());
 
