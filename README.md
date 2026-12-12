@@ -1,5 +1,7 @@
 # Quill 🪶
 
+[![CI](https://github.com/ilanebohan/quill/actions/workflows/ci.yml/badge.svg)](https://github.com/ilanebohan/quill/actions/workflows/ci.yml)
+
 Navigateur web open source, rapide et sobre en mémoire, construit avec [Tauri v2](https://v2.tauri.app/)
 (Rust + webview du système). Aucune IA native : un module IA optionnel, désactivé par défaut, viendra
 plus tard.
@@ -40,7 +42,9 @@ Le niveau de logs se règle avec `RUST_LOG` (par défaut `info`), par exemple `R
 
 ## Vérifications
 
-À lancer avant chaque PR :
+À lancer avant chaque PR. La CI GitHub (`.github/workflows/ci.yml`) lance ces quatre vérifications
+à chaque PR vers `main` (clippy et tests sur Windows et Linux, fmt et cargo deny sur Linux).
+`cargo tauri build` reste manuel :
 
 ```sh
 cargo fmt --all -- --check
