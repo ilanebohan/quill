@@ -1,0 +1,41 @@
+# Configuration de cargo-deny : `cargo deny check` vérifie licences, failles, doublons et sources.
+# Documentation : https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# Toute faille connue (base RustSec) fait échouer la vérification.
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Liste explicite : une licence absente d'ici fait échouer la vérification.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+# L'arbre de Tauri contient des doublons de versions : on les signale sans bloquer.
+multiple-versions = "warn"
+wildcards = "deny"
+# Les crates locales du workspace (sans version publiée) ne comptent pas comme jokers.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

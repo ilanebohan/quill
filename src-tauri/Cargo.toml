@@ -1,0 +1,19 @@
+[package]
+name = "quill"
+version = "0.1.0"
+description = "Quill, un navigateur web open source, rapide et sobre en mémoire."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = [] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

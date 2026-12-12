@@ -1,0 +1,11 @@
+[package]
+name = "quill-core"
+version = "0.1.0"
+description = "Logique pure de Quill, testable sans webview."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

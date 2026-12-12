@@ -1,0 +1,13 @@
+# Sorties de compilation Rust
+/target/
+
+# Fichiers générés par Tauri
+/src-tauri/gen/
+
+# Éditeurs et OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

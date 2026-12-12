@@ -1,2 +1,68 @@
-# quill
-Quill 🪶
+# Quill 🪶
+
+Navigateur web open source, rapide et sobre en mémoire, construit avec [Tauri v2](https://v2.tauri.app/)
+(Rust + webview du système). Aucune IA native : un module IA optionnel, désactivé par défaut, viendra
+plus tard.
+
+> Statut : squelette du projet. La fenêtre affiche une page vide.
+
+## Prérequis (Windows)
+
+- [rustup](https://rustup.rs/) : la version de Rust est épinglée dans `rust-toolchain.toml`
+  (1.100.1), rustup l'installe automatiquement au premier `cargo`.
+- Visual Studio 2022 ou Build Tools avec la charge de travail « Développement Desktop en C++ »
+  (compilateur MSVC et Windows SDK).
+- WebView2 Runtime (déjà présent sur Windows 10/11 à jour).
+- Les outils cargo du projet :
+
+  ```sh
+  cargo install tauri-cli --version "^2" --locked
+  cargo install cargo-deny --locked
+  ```
+
+Pas de Node ni de npm : l'interface est en HTML/CSS statique dans `ui/`.
+
+## Structure
+
+| Dossier | Rôle |
+|---|---|
+| `crates/quill-core` | Logique pure de Quill, testable sans webview |
+| `src-tauri` | Application Tauri (fenêtre, configuration, icônes) |
+| `ui` | Interface de Quill (HTML/CSS, aucun script distant) |
+
+## Lancer en développement
+
+```sh
+cargo tauri dev
+```
+
+Le niveau de logs se règle avec `RUST_LOG` (par défaut `info`), par exemple `RUST_LOG=debug`.
+
+## Vérifications
+
+À lancer avant chaque PR :
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo deny check
+```
+
+## Build
+
+```sh
+cargo tauri build
+```
+
+L'exécutable et les installateurs sont produits dans `target/release/` et `target/release/bundle/`.
+
+## Licence
+
+Au choix, sous l'une des deux licences suivantes :
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT ([LICENSE-MIT](LICENSE-MIT))
+
+Sauf mention contraire explicite, toute contribution proposée pour inclusion dans Quill est placée
+sous la même double licence, sans condition supplémentaire.
