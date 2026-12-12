@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "ui",
-  "description": "Barre de Quill : seul le webview \"ui\" (interface locale de Quill) peut appeler ces 11 commandes. Les pages visitées (webviews \"tab-*\", y compris les onglets ouverts par un lien) n'ont aucune capability.",
+  "description": "Barre de Quill : seul le webview \"ui\" (interface locale de Quill) peut appeler ces 15 commandes. Les pages visitées (webviews \"tab-*\", y compris les onglets ouverts par un lien) n'ont aucune capability.",
   "local": true,
   "webviews": ["ui"],
   "permissions": [
@@ -12,9 +12,13 @@
     "allow-tab-open",
     "allow-tab-close",
     "allow-tab-activate",
-    "allow-history-panel",
+    "allow-set-panel",
     "allow-history-list",
     "allow-history-delete",
-    "allow-history-clear"
+    "allow-history-clear",
+    "allow-ai-settings-get",
+    "allow-ai-settings-set",
+    "allow-ai-key-set",
+    "allow-ai-key-delete"
   ]
 }

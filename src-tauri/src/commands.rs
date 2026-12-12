@@ -1,5 +1,5 @@
-//! Commandes Tauri appelées par la barre (webview `ui` : onglets, barre d'adresse et panneau
-//! d'historique).
+//! Commandes Tauri appelées par la barre (webview `ui` : onglets, barre d'adresse, panneaux
+//! d'historique et de réglages IA).
 //!
 //! Chaque commande est fine : elle valide l'entrée avec `quill-core`, puis délègue à `browser`.
 //! Une commande ajoutée ici doit aussi l'être dans `APP_COMMANDS` (`build.rs`) et autorisée dans
@@ -9,12 +9,17 @@
 //! `#[allow(clippy::needless_pass_by_value)]` sur chacune.
 
 use quill_core::address::{self, AddressError, SearchEngine};
+use quill_core::ai_settings::{
+    self, AiSettings, KeyError, KeyStatus, Model, Provider, SecretStore, SecretStoreError,
+    SettingError,
+};
 use quill_core::history::{Cursor, EntryId, History, HistoryError, PAGE_SIZE, Page};
 use quill_core::tabs::{TabId, TabsError};
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::browser::{self, BrowserError, OpenRequest};
+use crate::ai_settings::{self as settings_store, KeyringStore, SettingsAccessError};
+use crate::browser::{self, BrowserError, OpenRequest, Panel};
 use crate::history::{self, HistoryAccessError};
 
 /// Erreur renvoyée à la barre d'adresse.
@@ -42,6 +47,41 @@ pub enum CommandError {
     /// La base de l'historique a refusé l'opération (le détail est dans les logs).
     #[error("l'historique n'a pas pu exécuter l'action")]
     History,
+    /// Un réglage IA est refusé (`reason` : `model_length`, `key_character`...). Jamais la
+    /// valeur refusée.
+    #[error(transparent)]
+    InvalidSetting(#[from] SettingError),
+    /// Le trousseau du système est indisponible ou a refusé (le type d'erreur est dans les
+    /// logs).
+    #[error("trousseau du système indisponible")]
+    Keyring,
+    /// `settings.json` n'a pas pu être écrit (le type d'erreur est dans les logs).
+    #[error("réglages non enregistrés")]
+    Settings,
+}
+
+impl From<SecretStoreError> for CommandError {
+    fn from(_: SecretStoreError) -> Self {
+        // Déjà journalisé (sans détail) par `KeyringStore`.
+        Self::Keyring
+    }
+}
+
+impl From<KeyError> for CommandError {
+    fn from(error: KeyError) -> Self {
+        match error {
+            KeyError::Invalid(reason) => Self::InvalidSetting(reason),
+            KeyError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<SettingsAccessError> for CommandError {
+    fn from(error: SettingsAccessError) -> Self {
+        // Le type d'erreur seulement (`SettingsAccessError` ne contient pas de chemin).
+        tracing::warn!(%error, "réglages IA non enregistrés");
+        Self::Settings
+    }
 }
 
 impl From<HistoryAccessError> for CommandError {
@@ -162,7 +202,8 @@ pub async fn tab_activate(app: AppHandle, id: u32) -> Result<(), CommandError> {
     run_blocking(move || browser::activate_tab(&app, TabId::from(id))).await
 }
 
-/// Ouvre (`open` vrai) ou ferme le panneau d'historique.
+/// Ouvre le panneau `panel` (`"history"` ou `"settings"`), ou ferme le panneau ouvert
+/// (`null`). Tout autre nom est refusé par Tauri avant d'arriver ici.
 ///
 /// `async` : le changement de vue prend le même verrou qu'un changement d'onglet.
 ///
@@ -171,8 +212,150 @@ pub async fn tab_activate(app: AppHandle, id: u32) -> Result<(), CommandError> {
 /// [`CommandError::Browser`] si la fenêtre ou l'onglet actif est introuvable.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
-pub async fn history_panel(app: AppHandle, open: bool) -> Result<(), CommandError> {
-    run_blocking(move || browser::set_history_panel(&app, open)).await
+pub async fn set_panel(app: AppHandle, panel: Option<Panel>) -> Result<(), CommandError> {
+    run_blocking(move || browser::set_panel(&app, panel)).await
+}
+
+/// Un fournisseur tel que l'affiche le panneau des réglages. **Jamais de clé** : seulement si
+/// elle existe.
+#[derive(Debug, Serialize)]
+pub struct ProviderView {
+    /// Le fournisseur (`"openai"`...).
+    provider: Provider,
+    /// Modèle proposé quand l'utilisateur choisit ce fournisseur.
+    default_model: &'static str,
+    /// Vrai si le fournisseur demande une clé (faux pour Ollama).
+    needs_key: bool,
+    /// Vrai si une clé est rangée dans le trousseau.
+    has_key: bool,
+}
+
+impl From<KeyStatus> for ProviderView {
+    fn from(status: KeyStatus) -> Self {
+        Self {
+            provider: status.provider,
+            default_model: status.provider.default_model_name(),
+            needs_key: status.needs_key,
+            has_key: status.has_key,
+        }
+    }
+}
+
+/// Ce que reçoit le panneau des réglages.
+#[derive(Debug, Serialize)]
+pub struct SettingsView {
+    /// Réglages actuels (`enabled`, `provider`, `model`), à plat dans le JSON.
+    #[serde(flatten)]
+    settings: AiSettings,
+    /// Chaque fournisseur, avec la présence de sa clé.
+    providers: Vec<ProviderView>,
+    /// Faux si le trousseau n'a pas répondu : les `has_key` sont alors tous faux.
+    keyring_available: bool,
+}
+
+/// Les réglages IA et, pour chaque fournisseur, s'il a une clé. **Ne renvoie jamais de clé**
+/// (aucune commande ne le fait).
+///
+/// # Errors
+///
+/// [`CommandError::Settings`] si la tâche est interrompue. Un trousseau indisponible n'est pas
+/// une erreur : `keyring_available` vaut alors `false`.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn ai_settings_get(app: AppHandle) -> Result<SettingsView, CommandError> {
+    run_settings(move || {
+        let settings = settings_store::current(&app);
+        let (statuses, keyring_available) = match ai_settings::key_statuses(&KeyringStore) {
+            Ok(statuses) => (statuses, true),
+            // Trousseau en panne : le panneau s'affiche quand même, sans les clés.
+            Err(SecretStoreError) => (no_keys(), false),
+        };
+        Ok(SettingsView {
+            settings,
+            providers: statuses.into_iter().map(ProviderView::from).collect(),
+            keyring_available,
+        })
+    })
+    .await
+}
+
+/// Chaque fournisseur marqué « sans clé » (trousseau indisponible).
+fn no_keys() -> Vec<KeyStatus> {
+    Provider::ALL
+        .iter()
+        .map(|&provider| KeyStatus {
+            provider,
+            needs_key: provider.needs_key(),
+            has_key: false,
+        })
+        .collect()
+}
+
+/// Valide puis enregistre les réglages IA dans `settings.json`.
+///
+/// # Errors
+///
+/// [`CommandError::InvalidSetting`] si le modèle est refusé, [`CommandError::Settings`] si le
+/// fichier n'a pas pu être écrit.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn ai_settings_set(
+    app: AppHandle,
+    enabled: bool,
+    provider: Provider,
+    model: String,
+) -> Result<(), CommandError> {
+    // Validation avant toute I/O : un modèle invalide n'atteint pas le disque.
+    let model = Model::new(&model)?;
+    let settings = AiSettings {
+        enabled,
+        provider,
+        model,
+    };
+    run_settings(move || Ok(settings_store::save(&app, settings)?)).await
+}
+
+/// Valide `key` puis la range dans le trousseau du système pour `provider`. La clé n'est
+/// jamais renvoyée, journalisée ni écrite ailleurs.
+///
+/// # Errors
+///
+/// [`CommandError::InvalidSetting`] si la clé est refusée ou si `provider` n'a pas de clé
+/// (Ollama), [`CommandError::Keyring`] si le trousseau refuse.
+#[tauri::command]
+pub async fn ai_key_set(provider: Provider, key: String) -> Result<(), CommandError> {
+    // `key` est déplacée dans la tâche, puis libérée à sa fin.
+    run_settings(move || Ok(ai_settings::store_key(&KeyringStore, provider, &key)?)).await
+}
+
+/// Supprime la clé de `provider` du trousseau (sans erreur s'il n'y en a pas).
+///
+/// # Errors
+///
+/// [`CommandError::InvalidSetting`] si `provider` n'a pas de clé (Ollama),
+/// [`CommandError::Keyring`] si le trousseau refuse.
+#[tauri::command]
+pub async fn ai_key_delete(provider: Provider) -> Result<(), CommandError> {
+    if !provider.needs_key() {
+        return Err(SettingError::KeyNotNeeded.into());
+    }
+    run_settings(move || Ok(KeyringStore.delete(provider)?)).await
+}
+
+/// Exécute `task` (disque ou trousseau) sur un thread réservé au code bloquant, et attend son
+/// résultat sans bloquer.
+async fn run_settings<T, F>(task: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, CommandError> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(task).await {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(%error, "tâche des réglages interrompue");
+            Err(CommandError::Settings)
+        }
+    }
 }
 
 /// Une page d'au plus 50 entrées de l'historique, la plus récente d'abord, filtrées par `query`
@@ -260,10 +443,12 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::CommandError;
+    use super::{CommandError, ProviderView, SettingsView, no_keys};
+    use crate::ai_settings::SettingsAccessError;
     use crate::browser::BrowserError;
     use crate::history::HistoryAccessError;
     use quill_core::address::AddressError;
+    use quill_core::ai_settings::{AiSettings, KeyError, SecretStoreError, SettingError};
     use quill_core::history::{Cursor, History, HistoryError, PAGE_SIZE, Timestamp, sanitize_url};
     use quill_core::tabs::TabsError;
 
@@ -294,6 +479,61 @@ mod tests {
             serde_json::to_string(&CommandError::History).unwrap(),
             r#"{"kind":"history"}"#
         );
+    }
+
+    #[test]
+    fn settings_errors_serialize_without_details() {
+        assert_eq!(
+            serde_json::to_string(&CommandError::InvalidSetting(SettingError::ModelCharacter))
+                .unwrap(),
+            r#"{"kind":"invalid_setting","reason":"model_character"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&CommandError::Keyring).unwrap(),
+            r#"{"kind":"keyring"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&CommandError::Settings).unwrap(),
+            r#"{"kind":"settings"}"#
+        );
+        assert!(matches!(
+            CommandError::from(KeyError::Store(SecretStoreError)),
+            CommandError::Keyring
+        ));
+        assert!(matches!(
+            CommandError::from(KeyError::Invalid(SettingError::KeyNotNeeded)),
+            CommandError::InvalidSetting(SettingError::KeyNotNeeded)
+        ));
+        assert!(matches!(
+            CommandError::from(SettingsAccessError::Write(
+                std::io::ErrorKind::PermissionDenied
+            )),
+            CommandError::Settings
+        ));
+    }
+
+    #[test]
+    fn settings_view_has_the_shape_the_panel_reads() {
+        let view = SettingsView {
+            settings: AiSettings::default(),
+            providers: no_keys().into_iter().map(ProviderView::from).collect(),
+            keyring_available: false,
+        };
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["provider"], "openai");
+        assert_eq!(json["model"], "gpt-6.2-sol");
+        assert_eq!(json["keyring_available"], false);
+        assert_eq!(
+            json["providers"][3],
+            serde_json::json!({
+                "provider": "ollama",
+                "default_model": "llama3.2",
+                "needs_key": false,
+                "has_key": false,
+            })
+        );
+        assert_eq!(json.as_object().unwrap().len(), 5);
     }
 
     #[test]

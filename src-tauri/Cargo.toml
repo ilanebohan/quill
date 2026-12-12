@@ -17,6 +17,9 @@ quill-core = { path = "../crates/quill-core" }
 tauri = { version = "=2.13.0", features = ["unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Trousseau du système (Gestionnaire d'identification sous Windows) pour les clés API du
+# module IA. Feature par défaut `v1` : choisit le magasin natif de chaque OS.
+keyring = "4.2"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

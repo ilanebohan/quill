@@ -3,6 +3,7 @@
 // En release sous Windows, ne pas ouvrir de console à côté de la fenêtre.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_settings;
 mod browser;
 mod commands;
 mod history;
@@ -21,6 +22,8 @@ fn main() -> ExitCode {
         .setup(|app| {
             // Avant la fenêtre : les onglets enregistrent leurs visites dès le premier chargement.
             history::open_in_background(app.handle());
+            // Réglages IA lus à part : le démarrage n'attend pas le disque.
+            ai_settings::load_in_background(app.handle());
             browser::open_main_window(app.handle())?;
             Ok(())
         })
@@ -32,10 +35,14 @@ fn main() -> ExitCode {
             commands::tab_open,
             commands::tab_close,
             commands::tab_activate,
-            commands::history_panel,
+            commands::set_panel,
             commands::history_list,
             commands::history_delete,
             commands::history_clear,
+            commands::ai_settings_get,
+            commands::ai_settings_set,
+            commands::ai_key_set,
+            commands::ai_key_delete,
         ])
         .run(tauri::generate_context!());
 
