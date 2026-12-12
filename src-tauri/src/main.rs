@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     // `generate_context!` lit `tauri.conf.json` à la compilation et embarque l'interface (`ui/`).
     let result = tauri::Builder::default()
         // La fenêtre n'est pas déclarée dans `tauri.conf.json` : elle est construite ici, avec
-        // ses deux webviews (barre d'adresse et page).
+        // ses webviews (la barre et un webview par onglet).
         .setup(|app| {
             browser::open_main_window(app.handle())?;
             Ok(())
@@ -26,6 +26,9 @@ fn main() -> ExitCode {
             commands::go_back,
             commands::go_forward,
             commands::reload,
+            commands::tab_open,
+            commands::tab_close,
+            commands::tab_activate,
         ])
         .run(tauri::generate_context!());
 

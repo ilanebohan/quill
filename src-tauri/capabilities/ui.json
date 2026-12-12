@@ -1,13 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "ui",
-  "description": "Barre d'adresse : seul le webview \"ui\" (interface locale de Quill) peut appeler ces 4 commandes. Les pages visitées (webviews \"tab-*\") n'ont aucune capability.",
+  "description": "Barre de Quill : seul le webview \"ui\" (interface locale de Quill) peut appeler ces 7 commandes. Les pages visitées (webviews \"tab-*\", y compris les onglets ouverts par un lien) n'ont aucune capability.",
   "local": true,
   "webviews": ["ui"],
   "permissions": [
     "allow-navigate",
     "allow-go-back",
     "allow-go-forward",
-    "allow-reload"
+    "allow-reload",
+    "allow-tab-open",
+    "allow-tab-close",
+    "allow-tab-activate"
   ]
 }
