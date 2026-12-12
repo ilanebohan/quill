@@ -17,6 +17,10 @@ const APP_COMMANDS: &[&str] = &[
     "tab_open",
     "tab_close",
     "tab_activate",
+    "history_panel",
+    "history_list",
+    "history_delete",
+    "history_clear",
 ];
 
 // `main` renvoie un `Result` : en cas d'erreur, cargo affiche le message et le build échoue,

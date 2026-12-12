@@ -1,4 +1,5 @@
-//! Commandes Tauri appelées par la barre (webview `ui` : onglets et barre d'adresse).
+//! Commandes Tauri appelées par la barre (webview `ui` : onglets, barre d'adresse et panneau
+//! d'historique).
 //!
 //! Chaque commande est fine : elle valide l'entrée avec `quill-core`, puis délègue à `browser`.
 //! Une commande ajoutée ici doit aussi l'être dans `APP_COMMANDS` (`build.rs`) et autorisée dans
@@ -8,11 +9,13 @@
 //! `#[allow(clippy::needless_pass_by_value)]` sur chacune.
 
 use quill_core::address::{self, AddressError, SearchEngine};
+use quill_core::history::{Cursor, EntryId, History, HistoryError, PAGE_SIZE, Page};
 use quill_core::tabs::{TabId, TabsError};
 use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::browser::{self, BrowserError, OpenRequest};
+use crate::history::{self, HistoryAccessError};
 
 /// Erreur renvoyée à la barre d'adresse.
 ///
@@ -33,6 +36,25 @@ pub enum CommandError {
     /// L'onglet n'a pas pu exécuter l'action (le détail est dans les logs).
     #[error("l'onglet n'a pas pu exécuter l'action")]
     Browser,
+    /// L'historique est désactivé (base non ouverte).
+    #[error("historique indisponible")]
+    HistoryUnavailable,
+    /// La base de l'historique a refusé l'opération (le détail est dans les logs).
+    #[error("l'historique n'a pas pu exécuter l'action")]
+    History,
+}
+
+impl From<HistoryAccessError> for CommandError {
+    fn from(error: HistoryAccessError) -> Self {
+        match error {
+            HistoryAccessError::Unavailable => Self::HistoryUnavailable,
+            HistoryAccessError::Query(error) => {
+                // Seulement le code SQLite : le message complet pourrait contenir un chemin.
+                tracing::warn!(%error, code = ?error.sqlite_code(), "action sur l'historique échouée");
+                Self::History
+            }
+        }
+    }
 }
 
 impl From<BrowserError> for CommandError {
@@ -140,6 +162,84 @@ pub async fn tab_activate(app: AppHandle, id: u32) -> Result<(), CommandError> {
     run_blocking(move || browser::activate_tab(&app, TabId::from(id))).await
 }
 
+/// Ouvre (`open` vrai) ou ferme le panneau d'historique.
+///
+/// `async` : le changement de vue prend le même verrou qu'un changement d'onglet.
+///
+/// # Errors
+///
+/// [`CommandError::Browser`] si la fenêtre ou l'onglet actif est introuvable.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn history_panel(app: AppHandle, open: bool) -> Result<(), CommandError> {
+    run_blocking(move || browser::set_history_panel(&app, open)).await
+}
+
+/// Une page d'au plus 50 entrées de l'historique, la plus récente d'abord, filtrées par `query`
+/// et après le curseur `before` (renvoyé par l'appel précédent dans `next`).
+///
+/// La requête est coupée à 200 caractères par `quill-core`.
+///
+/// # Errors
+///
+/// [`CommandError::HistoryUnavailable`] si l'historique est désactivé, [`CommandError::History`]
+/// si la lecture échoue.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn history_list(
+    app: AppHandle,
+    query: Option<String>,
+    before: Option<Cursor>,
+) -> Result<Page, CommandError> {
+    run_history(app, move |history| {
+        history.list(query.as_deref(), before, PAGE_SIZE)
+    })
+    .await
+}
+
+/// Supprime l'entrée `id` de l'historique (sans erreur si elle n'existe plus).
+///
+/// # Errors
+///
+/// [`CommandError::HistoryUnavailable`] si l'historique est désactivé, [`CommandError::History`]
+/// si l'écriture échoue.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn history_delete(app: AppHandle, id: i64) -> Result<(), CommandError> {
+    run_history(app, move |history| {
+        history.delete(EntryId::from(id)).map(|_| ())
+    })
+    .await
+}
+
+/// Vide l'historique.
+///
+/// # Errors
+///
+/// [`CommandError::HistoryUnavailable`] si l'historique est désactivé, [`CommandError::History`]
+/// si l'écriture échoue.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // `AppHandle` imposé par valeur par Tauri (voir en-tête).
+pub async fn history_clear(app: AppHandle) -> Result<(), CommandError> {
+    run_history(app, |history| history.clear().map(|_| ())).await
+}
+
+/// Exécute `query` sur l'historique, sur un thread réservé au code bloquant (I/O disque), et
+/// attend son résultat sans bloquer.
+async fn run_history<T, F>(app: AppHandle, query: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&History) -> Result<T, HistoryError> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(move || history::with_history(&app, query)).await {
+        Ok(result) => Ok(result?),
+        Err(error) => {
+            tracing::warn!(%error, "tâche d'historique interrompue");
+            Err(CommandError::History)
+        }
+    }
+}
+
 /// Exécute `task` sur un thread réservé au code bloquant, et attend son résultat sans bloquer.
 ///
 /// Créer, afficher ou cacher un webview attend le thread principal : ce code est bloquant. Le
@@ -162,7 +262,9 @@ where
 mod tests {
     use super::CommandError;
     use crate::browser::BrowserError;
+    use crate::history::HistoryAccessError;
     use quill_core::address::AddressError;
+    use quill_core::history::{Cursor, History, HistoryError, PAGE_SIZE, Timestamp, sanitize_url};
     use quill_core::tabs::TabsError;
 
     #[test]
@@ -184,6 +286,55 @@ mod tests {
             serde_json::to_string(&CommandError::TooManyTabs).unwrap(),
             r#"{"kind":"too_many_tabs"}"#
         );
+        assert_eq!(
+            serde_json::to_string(&CommandError::HistoryUnavailable).unwrap(),
+            r#"{"kind":"history_unavailable"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&CommandError::History).unwrap(),
+            r#"{"kind":"history"}"#
+        );
+    }
+
+    #[test]
+    fn history_errors_hide_details() {
+        assert!(matches!(
+            CommandError::from(HistoryAccessError::Unavailable),
+            CommandError::HistoryUnavailable
+        ));
+        assert!(matches!(
+            CommandError::from(HistoryAccessError::Query(HistoryError::UnsupportedVersion)),
+            CommandError::History
+        ));
+    }
+
+    #[test]
+    fn history_page_has_the_shape_the_panel_reads() {
+        let history = History::open_in_memory().unwrap();
+        let url = sanitize_url("https://exemple.fr/").unwrap();
+        for millis in 0..=i64::try_from(PAGE_SIZE).unwrap() {
+            history
+                .record(&url, "<b>titre</b>", Timestamp::from_millis(millis))
+                .unwrap();
+        }
+        let page = history.list(None, None, PAGE_SIZE).unwrap();
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(
+            json["entries"][0],
+            serde_json::json!({
+                "id": PAGE_SIZE + 1,
+                "url": "https://exemple.fr/",
+                "title": "<b>titre</b>",
+                "visited_at": PAGE_SIZE,
+            })
+        );
+        assert_eq!(
+            json["next"],
+            serde_json::json!({ "visited_at": 1, "id": 2 })
+        );
+        // Le curseur renvoyé par la barre est relu tel quel.
+        let cursor: Cursor = serde_json::from_value(json["next"].clone()).unwrap();
+        assert_eq!(page.next, Some(cursor));
     }
 
     #[test]

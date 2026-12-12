@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::history::{EntryId, VisitUrl};
+
 /// Nombre maximal d'onglets ouverts en même temps.
 ///
 /// Protège la mémoire contre une page qui appelle `window.open` en boucle.
@@ -66,6 +68,32 @@ pub struct Tab {
     loading: bool,
     /// Quand cet onglet a ouvert un onglet pour la dernière fois (voir [`POPUP_INTERVAL`]).
     last_popup: Option<Instant>,
+    /// Dernière visite enregistrée dans l'historique pour cet onglet (voir
+    /// [`Tabs::page_loaded`]).
+    last_visit: Option<Visit>,
+    /// Vrai pendant qu'un écrivain de titre tourne pour cet onglet (au plus un à la fois, voir
+    /// [`Tabs::next_title_write`]).
+    title_writer: bool,
+}
+
+/// Numéro d'une visite, unique parmi les onglets : distingue deux visites de la même URL dans
+/// le même onglet (A, puis B, puis A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisitNumber(u64);
+
+/// Une visite de l'historique, vue depuis l'onglet qui l'a faite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Visit {
+    /// URL enregistrée (déjà nettoyée).
+    url: VisitUrl,
+    /// Numéro de cette visite.
+    number: VisitNumber,
+    /// Entrée de la base, `None` tant que l'écriture n'est pas terminée.
+    entry: Option<EntryId>,
+    /// Vrai tant que l'onglet affiche cette page (faux dès qu'il en charge une autre).
+    on_page: bool,
+    /// Vrai si le titre de l'onglet a changé depuis la dernière écriture du titre de l'entrée.
+    title_dirty: bool,
 }
 
 impl Tab {
@@ -76,7 +104,17 @@ impl Tab {
             title: String::new(),
             loading: false,
             last_popup: None,
+            last_visit: None,
+            title_writer: false,
         }
+    }
+
+    /// Note qu'un écrivain de titre va tourner. Vrai si aucun ne tournait (l'appelant doit le
+    /// lancer), faux s'il y en a déjà un (il verra le nouveau titre).
+    fn claim_title_writer(&mut self) -> bool {
+        let start = !self.title_writer;
+        self.title_writer = true;
+        start
     }
 
     /// Identifiant de l'onglet.
@@ -101,6 +139,17 @@ impl Tab {
     #[must_use]
     pub const fn loading(&self) -> bool {
         self.loading
+    }
+
+    /// Entrée de l'historique de la page affichée, si elle est déjà écrite dans la base et que
+    /// l'onglet n'est pas en train de charger une autre page. C'est l'entrée dont un nouveau
+    /// titre doit compléter le titre.
+    #[must_use]
+    pub fn visit_entry(&self) -> Option<EntryId> {
+        self.last_visit
+            .as_ref()
+            .filter(|visit| visit.on_page)
+            .and_then(|visit| visit.entry)
     }
 }
 
@@ -136,6 +185,8 @@ pub struct Tabs {
     active: Option<TabId>,
     /// Dernier id distribué (0 : aucun). Ne fait qu'augmenter.
     last_id: u32,
+    /// Dernier numéro de visite distribué (voir [`VisitNumber`]).
+    last_visit_number: u64,
 }
 
 impl Tabs {
@@ -278,6 +329,122 @@ impl Tabs {
         true
     }
 
+    /// Une page a fini de charger dans l'onglet `id` : dit s'il faut l'enregistrer dans
+    /// l'historique. `url` vaut `None` pour une page qui n'entre pas dans l'historique
+    /// (`about:blank`...).
+    ///
+    /// Renvoie le numéro de la nouvelle visite à enregistrer, ou `None` si c'est la même URL
+    /// que la dernière visite de cet onglet (rechargement : l'onglet retrouve alors l'entrée de
+    /// cette visite), si `url` vaut `None`, ou si l'onglet a été fermé.
+    pub fn page_loaded(&mut self, id: TabId, url: Option<&VisitUrl>) -> Option<VisitNumber> {
+        // Numéro réservé avant d'emprunter l'onglet (un seul emprunt mutable à la fois).
+        let number = VisitNumber(self.last_visit_number.wrapping_add(1));
+        let tab = self.get_mut(id)?;
+        let Some(url) = url else {
+            // Revenir ensuite à la page d'avant sera une nouvelle visite.
+            tab.last_visit = None;
+            return None;
+        };
+        if let Some(visit) = tab.last_visit.as_mut()
+            && visit.url == *url
+        {
+            visit.on_page = true;
+            return None;
+        }
+        tab.last_visit = Some(Visit {
+            url: url.clone(),
+            number,
+            entry: None,
+            on_page: true,
+            title_dirty: false,
+        });
+        self.last_visit_number = number.0;
+        Some(number)
+    }
+
+    /// L'onglet `id` commence à charger une autre page (ou la même) : les titres reçus à partir
+    /// de maintenant ne sont plus ceux de la dernière visite.
+    pub fn page_left(&mut self, id: TabId) {
+        if let Some(visit) = self.get_mut(id).and_then(|tab| tab.last_visit.as_mut()) {
+            visit.on_page = false;
+        }
+    }
+
+    /// L'écriture dans la base de la visite `number` de l'onglet `id` est terminée, avec le
+    /// titre `recorded_title` : retient son `entry`.
+    ///
+    /// Renvoie vrai si l'appelant doit lancer l'écrivain de titre (voir
+    /// [`Tabs::next_title_write`]) : le titre a changé pendant l'écriture et aucun écrivain ne
+    /// tourne pour cet onglet. Faux si la visite n'est plus celle de l'onglet.
+    pub fn visit_recorded(
+        &mut self,
+        id: TabId,
+        number: VisitNumber,
+        entry: EntryId,
+        recorded_title: &str,
+    ) -> bool {
+        let Some(tab) = self.get_mut(id) else {
+            return false;
+        };
+        let Some(visit) = tab
+            .last_visit
+            .as_mut()
+            .filter(|visit| visit.number == number)
+        else {
+            return false;
+        };
+        visit.entry = Some(entry);
+        if !visit.on_page || tab.title == recorded_title {
+            return false;
+        }
+        visit.title_dirty = true;
+        tab.claim_title_writer()
+    }
+
+    /// Le titre de l'onglet `id` vient de changer (après [`Tabs::set_title`]) : il faudra le
+    /// recopier dans l'entrée de l'historique de la page affichée.
+    ///
+    /// Renvoie vrai si l'appelant doit lancer l'écrivain de titre. Une page qui change de titre
+    /// en boucle n'en lance qu'un : les changements suivants sont regroupés.
+    pub fn title_changed(&mut self, id: TabId) -> bool {
+        let Some(tab) = self.get_mut(id) else {
+            return false;
+        };
+        let Some(visit) = tab
+            .last_visit
+            .as_mut()
+            .filter(|visit| visit.on_page && visit.entry.is_some())
+        else {
+            // Entrée pas encore écrite : `visit_recorded` comparera le titre.
+            return false;
+        };
+        visit.title_dirty = true;
+        tab.claim_title_writer()
+    }
+
+    /// Pour l'écrivain de titre de l'onglet `id` : le prochain titre à écrire et son entrée,
+    /// ou `None` s'il n'y a plus rien à écrire (l'écrivain doit alors s'arrêter : il est noté
+    /// comme arrêté).
+    ///
+    /// Le titre renvoyé est le titre actuel : les titres intermédiaires ne sont jamais écrits,
+    /// et le dernier gagne toujours.
+    pub fn next_title_write(&mut self, id: TabId) -> Option<(EntryId, String)> {
+        let tab = self.get_mut(id)?;
+        let pending = tab
+            .last_visit
+            .as_mut()
+            .filter(|visit| visit.on_page && visit.title_dirty)
+            .and_then(|visit| {
+                visit.title_dirty = false;
+                visit.entry
+            });
+        let Some(entry) = pending else {
+            tab.title_writer = false;
+            return None;
+        };
+        Some((entry, tab.title.clone()))
+    }
+
     fn position(&self, id: TabId) -> Option<usize> {
         self.list.iter().position(|tab| tab.id == id)
     }
@@ -300,7 +467,7 @@ fn replace_truncated(target: &mut String, text: &str, max_chars: usize) {
 ///
 /// La coupe se fait sur une frontière de caractère : couper au milieu d'un caractère UTF-8 sur
 /// plusieurs octets ferait paniquer le découpage `&text[..n]`.
-fn truncate_chars(text: &str, max_chars: usize) -> &str {
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> &str {
     match text.char_indices().nth(max_chars) {
         Some((byte_index, _)) => &text[..byte_index],
         None => text,
@@ -313,6 +480,7 @@ mod tests {
         BLANK_URL, CloseOutcome, MAX_TABS, MAX_TITLE_CHARS, MAX_URL_CHARS, POPUP_INTERVAL, TabId,
         Tabs, TabsError, truncate_chars,
     };
+    use crate::history::{EntryId, VisitUrl, sanitize_url};
     use std::time::{Duration, Instant};
 
     /// Ids des onglets, dans l'ordre d'affichage.
@@ -531,6 +699,169 @@ mod tests {
         let start = Instant::now() + POPUP_INTERVAL;
         assert!(tabs.allow_popup(TabId(1), start));
         assert!(!tabs.allow_popup(TabId(1), Instant::now()));
+    }
+
+    /// Charge `url` dans l'onglet `id` et simule l'écriture de la visite (entrée `entry`, titre
+    /// `title` au moment de l'écriture). Renvoie vrai s'il faut lancer l'écrivain de titre.
+    fn record(tabs: &mut Tabs, id: TabId, url: &VisitUrl, entry: i64, title: &str) -> bool {
+        let number = tabs.page_loaded(id, Some(url)).unwrap();
+        tabs.visit_recorded(id, number, EntryId::from(entry), title)
+    }
+
+    fn entry_of(tabs: &Tabs, id: TabId) -> Option<EntryId> {
+        tabs.get(id).unwrap().visit_entry()
+    }
+
+    #[test]
+    fn reload_of_the_same_url_is_not_a_new_visit() {
+        let mut tabs = with_tabs(2);
+        let url = sanitize_url("https://exemple.fr/").unwrap();
+        record(&mut tabs, TabId(1), &url, 4, "");
+        tabs.page_left(TabId(1));
+        assert_eq!(tabs.page_loaded(TabId(1), Some(&url)), None);
+        // Après le rechargement, l'onglet retrouve l'entrée de sa visite.
+        assert_eq!(entry_of(&tabs, TabId(1)), Some(EntryId::from(4)));
+        // Même URL dans un autre onglet : nouvelle visite.
+        assert!(tabs.page_loaded(TabId(2), Some(&url)).is_some());
+    }
+
+    #[test]
+    fn new_url_is_a_new_visit() {
+        let mut tabs = with_tabs(1);
+        let first = sanitize_url("https://a.fr/").unwrap();
+        let second = sanitize_url("https://b.fr/").unwrap();
+        record(&mut tabs, TabId(1), &first, 7, "");
+        assert_eq!(entry_of(&tabs, TabId(1)), Some(EntryId::from(7)));
+        tabs.page_left(TabId(1));
+        // Pendant le chargement de la page suivante, son titre ne doit pas aller sur l'entrée 7.
+        assert_eq!(entry_of(&tabs, TabId(1)), None);
+        assert!(tabs.page_loaded(TabId(1), Some(&second)).is_some());
+        assert_eq!(entry_of(&tabs, TabId(1)), None);
+        // Revenir à la première page est une nouvelle visite.
+        assert!(tabs.page_loaded(TabId(1), Some(&first)).is_some());
+    }
+
+    #[test]
+    fn page_outside_history_resets_the_visit() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        assert!(tabs.page_loaded(TabId(1), Some(&url)).is_some());
+        assert_eq!(tabs.page_loaded(TabId(1), None), None);
+        assert!(tabs.page_loaded(TabId(1), Some(&url)).is_some());
+    }
+
+    #[test]
+    fn late_write_of_an_old_visit_is_ignored() {
+        let mut tabs = with_tabs(1);
+        let first = sanitize_url("https://a.fr/").unwrap();
+        let second = sanitize_url("https://b.fr/").unwrap();
+        let old = tabs.page_loaded(TabId(1), Some(&first)).unwrap();
+        let new = tabs.page_loaded(TabId(1), Some(&second)).unwrap();
+        assert!(!tabs.visit_recorded(TabId(1), old, EntryId::from(1), ""));
+        assert_eq!(entry_of(&tabs, TabId(1)), None);
+        tabs.visit_recorded(TabId(1), new, EntryId::from(2), "");
+        assert_eq!(entry_of(&tabs, TabId(1)), Some(EntryId::from(2)));
+    }
+
+    #[test]
+    fn two_visits_of_the_same_url_do_not_mix() {
+        // A, B, puis A de nouveau : les deux écritures de A finissent dans le désordre.
+        let mut tabs = with_tabs(1);
+        let a = sanitize_url("https://a.fr/").unwrap();
+        let b = sanitize_url("https://b.fr/").unwrap();
+        let first_a = tabs.page_loaded(TabId(1), Some(&a)).unwrap();
+        tabs.page_loaded(TabId(1), Some(&b)).unwrap();
+        let second_a = tabs.page_loaded(TabId(1), Some(&a)).unwrap();
+        assert_ne!(first_a, second_a);
+        tabs.visit_recorded(TabId(1), second_a, EntryId::from(20), "");
+        tabs.visit_recorded(TabId(1), first_a, EntryId::from(10), "");
+        assert_eq!(entry_of(&tabs, TabId(1)), Some(EntryId::from(20)));
+    }
+
+    #[test]
+    fn write_finished_after_leaving_the_page_is_kept_quietly() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        let number = tabs.page_loaded(TabId(1), Some(&url)).unwrap();
+        tabs.page_left(TabId(1));
+        tabs.set_title(TabId(1), "Titre de la page suivante");
+        // L'onglet charge déjà une autre page : pas de titre à corriger.
+        assert!(!tabs.visit_recorded(TabId(1), number, EntryId::from(3), ""));
+        assert_eq!(entry_of(&tabs, TabId(1)), None);
+        // Si c'était un rechargement, l'entrée est retrouvée.
+        assert_eq!(tabs.page_loaded(TabId(1), Some(&url)), None);
+        assert_eq!(entry_of(&tabs, TabId(1)), Some(EntryId::from(3)));
+    }
+
+    #[test]
+    fn visits_of_a_closed_tab_are_ignored() {
+        let mut tabs = with_tabs(2);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        let number = tabs.page_loaded(TabId(2), Some(&url)).unwrap();
+        tabs.close(TabId(2)).unwrap();
+        assert_eq!(tabs.page_loaded(TabId(2), Some(&url)), None);
+        tabs.page_left(TabId(2));
+        assert!(!tabs.visit_recorded(TabId(2), number, EntryId::from(1), ""));
+        assert!(!tabs.title_changed(TabId(2)));
+        assert_eq!(tabs.next_title_write(TabId(2)), None);
+    }
+
+    #[test]
+    fn title_known_at_write_time_needs_no_writer() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        tabs.set_title(TabId(1), "A");
+        assert!(!record(&mut tabs, TabId(1), &url, 1, "A"));
+        assert_eq!(tabs.next_title_write(TabId(1)), None);
+    }
+
+    #[test]
+    fn title_changed_during_the_write_is_written_after() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        tabs.set_title(TabId(1), "Nouveau");
+        // L'écriture a gardé l'ancien titre (vide) : un écrivain doit corriger.
+        assert!(record(&mut tabs, TabId(1), &url, 1, ""));
+        assert_eq!(
+            tabs.next_title_write(TabId(1)),
+            Some((EntryId::from(1), "Nouveau".to_owned()))
+        );
+        // Plus rien à écrire : l'écrivain s'arrête.
+        assert_eq!(tabs.next_title_write(TabId(1)), None);
+    }
+
+    #[test]
+    fn title_storm_gives_a_single_writer_with_the_latest_title() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        record(&mut tabs, TabId(1), &url, 1, "");
+        tabs.set_title(TabId(1), "1");
+        assert!(tabs.title_changed(TabId(1)));
+        // Une page qui change de titre en boucle : pas de nouvel écrivain.
+        for index in 2..1_000 {
+            tabs.set_title(TabId(1), &index.to_string());
+            assert!(!tabs.title_changed(TabId(1)));
+        }
+        // L'écrivain lit le dernier titre, une seule fois.
+        assert_eq!(
+            tabs.next_title_write(TabId(1)),
+            Some((EntryId::from(1), "999".to_owned()))
+        );
+        assert_eq!(tabs.next_title_write(TabId(1)), None);
+        // Arrêté, il peut être relancé au prochain changement.
+        tabs.set_title(TabId(1), "fin");
+        assert!(tabs.title_changed(TabId(1)));
+    }
+
+    #[test]
+    fn title_of_the_next_page_does_not_reach_the_old_entry() {
+        let mut tabs = with_tabs(1);
+        let url = sanitize_url("https://a.fr/").unwrap();
+        record(&mut tabs, TabId(1), &url, 1, "");
+        tabs.page_left(TabId(1));
+        tabs.set_title(TabId(1), "Page B");
+        assert!(!tabs.title_changed(TabId(1)));
+        assert_eq!(tabs.next_title_write(TabId(1)), None);
     }
 
     #[test]

@@ -29,6 +29,42 @@
           maxlength="2048"
         />
       </form>
+      <button
+        id="history-toggle"
+        type="button"
+        title="Historique (Ctrl+H)"
+        aria-label="Historique"
+        aria-controls="history-panel"
+        aria-expanded="false"
+      >&#x1F552;&#xFE0E;</button>
     </nav>
+    <!-- Panneau d'historique : visible seulement quand Rust agrandit ce webview à toute la
+         fenêtre (et cache la page). Rempli par app.js avec textContent uniquement. -->
+    <section id="history-panel" class="history" aria-label="Historique" hidden>
+      <header class="history-header">
+        <h1>Historique</h1>
+        <input
+          id="history-search"
+          type="search"
+          aria-label="Rechercher dans l'historique"
+          placeholder="Rechercher dans l'historique"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="200"
+        />
+        <button id="history-clear" type="button">Tout effacer</button>
+        <button id="history-close" type="button" title="Fermer (Échap)" aria-label="Fermer l'historique">&times;</button>
+      </header>
+      <div id="history-confirm" class="history-confirm" role="alertdialog" aria-labelledby="history-confirm-text" hidden>
+        <span id="history-confirm-text">Effacer tout l'historique ? Cette action est définitive.</span>
+        <button id="history-confirm-yes" type="button" class="danger">Effacer</button>
+        <button id="history-confirm-no" type="button">Annuler</button>
+      </div>
+      <p id="history-status" class="history-status" role="status"></p>
+      <div class="history-scroll">
+        <ol id="history-list" class="history-list"></ol>
+        <button id="history-more" type="button" class="history-more" hidden>Afficher plus</button>
+      </div>
+    </section>
   </body>
 </html>

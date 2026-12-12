@@ -1,4 +1,4 @@
-// Barre de Quill : rangée d'onglets et barre d'adresse.
+// Barre de Quill : rangée d'onglets, barre d'adresse et panneau d'historique.
 //
 // Envoie les actions à Rust (commandes Tauri) et affiche l'état que Rust lui pousse via
 // `window.quillUi.update(...)`. Rust reste la seule source de vérité : cette page ne fait
@@ -43,6 +43,10 @@ form.addEventListener("submit", (event) => {
     .then(() => {
       // Le champ perd le focus : la prochaine mise à jour d'URL pourra s'y afficher.
       field.blur();
+      // La page demandée s'ouvre derrière le panneau : on le ferme pour la montrer.
+      if (panelOpen) {
+        run("history_panel", { open: false });
+      }
     })
     .catch((error) => {
       setInvalid(true);
@@ -203,10 +207,231 @@ document.addEventListener("keydown", (event) => {
     }
   } else if (event.key === "Tab") {
     activateNeighbour(event.shiftKey ? -1 : 1);
+  } else if (key === "h" && !event.shiftKey) {
+    run("history_panel", { open: !panelOpen });
   } else {
     return;
   }
   event.preventDefault();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Panneau d'historique
+// ---------------------------------------------------------------------------------------------
+//
+// Rust ouvre et ferme le panneau (il agrandit ce webview et cache la page), puis envoie
+// `{ panel: true|false }`. Les titres et URL viennent des pages visitées : ils sont posés avec
+// `textContent` uniquement, et une entrée n'est pas un lien `<a href>` : un clic passe par la
+// commande `navigate`, qui revalide l'adresse en Rust.
+
+const panel = document.getElementById("history-panel");
+const panelToggle = document.getElementById("history-toggle");
+const search = document.getElementById("history-search");
+const historyList = document.getElementById("history-list");
+const historyStatus = document.getElementById("history-status");
+const moreButton = document.getElementById("history-more");
+const clearButton = document.getElementById("history-clear");
+const confirmBox = document.getElementById("history-confirm");
+
+/** Vrai quand Rust a ouvert le panneau. */
+let panelOpen = false;
+/** Curseur de la page suivante (renvoyé tel quel à Rust), `null` s'il n'y en a pas. */
+let nextCursor = null;
+/** Numéro de la dernière requête : une réponse plus ancienne arrivée en retard est ignorée. */
+let requestNumber = 0;
+/** Minuteur de la recherche (on attend une courte pause dans la frappe). */
+let searchTimer = null;
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
+
+/** Message affiché au-dessus de la liste (vide : rien). */
+function setStatus(text) {
+  historyStatus.textContent = text;
+}
+
+/** Texte d'erreur pour une erreur de commande `{ kind }`. */
+function historyErrorText(error) {
+  return error && error.kind === "history_unavailable"
+    ? "Historique indisponible : la base n'a pas pu être ouverte."
+    : "L'historique n'a pas pu exécuter l'action.";
+}
+
+/** Crée l'élément d'une entrée : `{ id, url, title, visited_at }`. */
+function createEntryElement(entry) {
+  const item = document.createElement("li");
+  item.className = "history-entry";
+
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "history-open";
+  const title = document.createElement("span");
+  title.className = "entry-title";
+  title.textContent = entry.title || entry.url;
+  const url = document.createElement("span");
+  url.className = "entry-url";
+  url.textContent = entry.url;
+  const time = document.createElement("span");
+  time.className = "entry-time";
+  time.textContent = dateFormat.format(new Date(entry.visited_at));
+  open.append(title, url, time);
+  open.title = entry.url;
+  open.addEventListener("click", () => {
+    invoke("navigate", { input: entry.url })
+      .then(() => run("history_panel", { open: false }))
+      .catch((error) => {
+        console.warn("navigate", error);
+        setStatus("Cette page n'a pas pu être ouverte.");
+      });
+  });
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "history-delete";
+  remove.textContent = "×";
+  remove.title = "Supprimer de l'historique";
+  remove.setAttribute("aria-label", "Supprimer de l'historique");
+  remove.addEventListener("click", () => {
+    invoke("history_delete", { id: entry.id })
+      .then(() => {
+        item.remove();
+        if (historyList.childElementCount === 0 && nextCursor === null) {
+          setStatus(emptyText());
+        }
+      })
+      .catch((error) => setStatus(historyErrorText(error)));
+  });
+
+  item.append(open, remove);
+  return item;
+}
+
+/** Message d'une liste vide, selon qu'une recherche est en cours. */
+function emptyText() {
+  return search.value.trim() ? "Aucun résultat." : "Aucune page dans l'historique.";
+}
+
+/**
+ * Charge une page d'entrées. `reset` : repart du début (nouvelle recherche, ouverture),
+ * sinon ajoute la page suivante à la liste.
+ */
+function loadEntries(reset) {
+  requestNumber += 1;
+  const number = requestNumber;
+  const query = search.value.trim();
+  const before = reset ? null : nextCursor;
+  if (reset) {
+    // L'ancien curseur appartient à l'ancienne recherche : plus de « Afficher plus » d'ici la
+    // réponse.
+    nextCursor = null;
+    moreButton.hidden = true;
+  }
+  moreButton.disabled = true;
+  invoke("history_list", { query: query || null, before })
+    .then((page) => {
+      if (number !== requestNumber || !panelOpen) {
+        return;
+      }
+      const elements = page.entries.map(createEntryElement);
+      if (reset) {
+        historyList.replaceChildren(...elements);
+      } else {
+        historyList.append(...elements);
+      }
+      nextCursor = page.next ?? null;
+      moreButton.hidden = nextCursor === null;
+      setStatus(historyList.childElementCount === 0 ? emptyText() : "");
+    })
+    .catch((error) => {
+      if (number !== requestNumber) {
+        return;
+      }
+      if (reset) {
+        historyList.replaceChildren();
+        nextCursor = null;
+        moreButton.hidden = true;
+      }
+      setStatus(historyErrorText(error));
+    })
+    .finally(() => {
+      // Une réponse périmée ne réactive pas le bouton d'une requête plus récente.
+      if (number === requestNumber) {
+        moreButton.disabled = false;
+      }
+    });
+}
+
+/** Affiche ou cache la confirmation de « Tout effacer ». */
+function showConfirm(visible) {
+  confirmBox.hidden = !visible;
+  clearButton.disabled = visible;
+  if (visible) {
+    document.getElementById("history-confirm-no").focus();
+  }
+}
+
+/** Applique l'état du panneau envoyé par Rust. */
+function setPanel(open) {
+  if (open === panelOpen) {
+    return;
+  }
+  panelOpen = open;
+  panel.hidden = !open;
+  panelToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  showConfirm(false);
+  clearTimeout(searchTimer);
+  // Toute réponse encore en route est périmée.
+  requestNumber += 1;
+  if (open) {
+    search.value = "";
+    loadEntries(true);
+    search.focus();
+  } else {
+    // Rien n'est gardé une fois le panneau fermé.
+    historyList.replaceChildren();
+    nextCursor = null;
+    moreButton.hidden = true;
+    setStatus("");
+  }
+}
+
+panelToggle.addEventListener("click", () => run("history_panel", { open: !panelOpen }));
+document.getElementById("history-close").addEventListener("click", () => {
+  run("history_panel", { open: false });
+});
+moreButton.addEventListener("click", () => loadEntries(false));
+search.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  // Pendant l'attente, la page suivante de l'ancienne recherche n'a plus de sens.
+  requestNumber += 1;
+  nextCursor = null;
+  moreButton.hidden = true;
+  searchTimer = setTimeout(() => loadEntries(true), 200);
+});
+clearButton.addEventListener("click", () => showConfirm(true));
+document.getElementById("history-confirm-no").addEventListener("click", () => showConfirm(false));
+document.getElementById("history-confirm-yes").addEventListener("click", () => {
+  invoke("history_clear")
+    .then(() => {
+      showConfirm(false);
+      loadEntries(true);
+    })
+    .catch((error) => {
+      showConfirm(false);
+      setStatus(historyErrorText(error));
+    });
+});
+
+// Échap : annule la confirmation si elle est affichée, sinon ferme le panneau.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !panelOpen) {
+    return;
+  }
+  event.preventDefault();
+  if (!confirmBox.hidden) {
+    showConfirm(false);
+  } else {
+    run("history_panel", { open: false });
+  }
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -218,9 +443,14 @@ window.quillUi = {
    * Reçoit l'état envoyé par Rust, sous deux formes :
    * - liste complète `{ tabs: [{ id, title, loading }], active, url?, title?, loading?, focus? }`
    *   (l'URL, le titre et le chargement sont ceux de l'onglet actif) ;
-   * - un seul onglet `{ tab, url?, title?, loading? }`.
+   * - un seul onglet `{ tab, url?, title?, loading? }` ;
+   * - l'état du panneau d'historique `{ panel }`.
    */
   update(state) {
+    if (typeof state.panel === "boolean") {
+      setPanel(state.panel);
+      return;
+    }
     if (Array.isArray(state.tabs)) {
       const switched = state.active !== activeId;
       renderTabs(state.tabs, state.active);

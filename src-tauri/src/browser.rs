@@ -6,11 +6,16 @@
 //!
 //! La liste des onglets ([`Tabs`]) est rangée dans l'état de l'application derrière un
 //! `Mutex`. Règle : on ne touche jamais à un webview en tenant le verrou (voir [`with_tabs`]).
+//!
+//! Le panneau d'historique est affiché par la barre elle-même : quand il est ouvert, le webview
+//! `ui` occupe toute la fenêtre et l'onglet actif est caché (voir [`set_history_panel`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use quill_core::tabs::{BLANK_URL, CloseOutcome, Tab, TabId, Tabs, TabsError};
+use quill_core::history::{EntryId, VisitUrl, sanitize_url};
+use quill_core::tabs::{BLANK_URL, CloseOutcome, Tab, TabId, Tabs, TabsError, VisitNumber};
 use serde::Serialize;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PageLoadPayload};
 use tauri::window::WindowBuilder;
@@ -18,6 +23,8 @@ use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalSize, Rect, Runtime, Url, Webview,
     WebviewBuilder, WebviewUrl, Window, WindowEvent,
 };
+
+use crate::history::{self, HistoryAccessError};
 
 /// Label de la fenêtre principale.
 const WINDOW_LABEL: &str = "main";
@@ -40,14 +47,21 @@ const INITIAL_HEIGHT: f64 = 800.0;
 /// fait à la fois.
 type SharedTabs = Mutex<Tabs>;
 
-/// Verrou de la vue : un seul changement d'onglet visible (afficher l'un, cacher les autres) à
-/// la fois.
+/// Verrou de la vue : un seul changement de ce qui est affiché (afficher un onglet, cacher les
+/// autres, ouvrir ou fermer le panneau d'historique) à la fois.
 ///
-/// Il est tenu pendant des appels aux webviews, qui attendent le thread principal : il ne doit
-/// donc jamais être pris sur le thread principal (sinon blocage définitif), sauf au lancement,
-/// avant que la boucle d'événements ne tourne. D'où des commandes d'onglet toutes `async`.
+/// Le verrou est tenu pendant des appels aux webviews, qui attendent le thread principal : il ne
+/// doit donc jamais être pris sur le thread principal (sinon blocage définitif), sauf au
+/// lancement, avant que la boucle d'événements ne tourne. D'où des commandes d'onglet toutes
+/// `async`.
 #[derive(Default)]
-struct ViewLock(Mutex<()>);
+struct ViewLock {
+    lock: Mutex<()>,
+    /// Vrai quand le panneau d'historique est ouvert. Modifié seulement sous `lock`, mais lu
+    /// sans lui par [`relayout`], qui tourne sur le thread principal. `AtomicBool` : un booléen
+    /// lisible et modifiable par plusieurs threads sans verrou.
+    history_panel: AtomicBool,
+}
 
 /// Erreur d'une opération sur la fenêtre ou les onglets.
 #[derive(Debug, thiserror::Error)]
@@ -217,9 +231,9 @@ fn show_tab<R: Runtime>(app: &AppHandle<R>, id: TabId, focus: Focus) -> Result<(
     let view = app
         .try_state::<ViewLock>()
         .ok_or(BrowserError::StateMissing)?;
-    // `_view` garde le verrou jusqu'à la fin de la fonction (un nom en `_x` garde la valeur,
+    // `_guard` garde le verrou jusqu'à la fin de la fonction (un nom en `_x` garde la valeur,
     // contrairement à `_` seul qui la relâcherait tout de suite).
-    let _view = view.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = view.lock.lock().unwrap_or_else(PoisonError::into_inner);
 
     // On vérifie que le webview existe avant de changer l'onglet actif du modèle.
     let shown = app
@@ -238,10 +252,16 @@ fn show_tab<R: Runtime>(app: &AppHandle<R>, id: TabId, focus: Focus) -> Result<(
     })??;
 
     let window = main_window(app)?;
-    let page = page_bounds(&window)?;
+    let (bar, page) = window_layout(&window)?;
     // On affiche le nouvel onglet avant de cacher l'ancien : pas de flash de fond vide.
     shown.set_bounds(page.into())?;
     shown.show()?;
+    // Changer d'onglet ferme le panneau d'historique : la barre reprend sa hauteur, après
+    // l'affichage de l'onglet (qui la recouvre déjà) pour éviter un flash.
+    let panel_closed = view.history_panel.swap(false, Ordering::SeqCst);
+    if panel_closed {
+        shrink_ui(app, bar);
+    }
     for webview in window.webviews() {
         let is_other_tab = tab_id_from_label(webview.label()).is_some_and(|other| other != id);
         // `if a && let ...` (édition 2024) : le `let` n'est essayé que si `a` est vrai.
@@ -266,7 +286,87 @@ fn show_tab<R: Runtime>(app: &AppHandle<R>, id: TabId, focus: Focus) -> Result<(
     if let Some(json) = json {
         send_to_ui(app, &json);
     }
+    if panel_closed {
+        send_panel_state(app, false);
+    }
     Ok(())
+}
+
+/// Ouvre (`open` vrai) ou ferme le panneau d'historique.
+///
+/// Ouvrir : la barre (`ui`) occupe toute la fenêtre et l'onglet actif est caché. Fermer :
+/// l'onglet actif réapparaît (sans rechargement) et la barre reprend sa hauteur. Sous le verrou
+/// de la vue, comme un changement d'onglet. Ne pas appeler sur le thread principal.
+///
+/// # Errors
+///
+/// Renvoie une erreur si la fenêtre, la barre ou l'onglet actif est introuvable, ou si Tauri
+/// refuse de les déplacer.
+pub fn set_history_panel<R: Runtime>(app: &AppHandle<R>, open: bool) -> Result<(), BrowserError> {
+    let view = app
+        .try_state::<ViewLock>()
+        .ok_or(BrowserError::StateMissing)?;
+    let _guard = view.lock.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let window = main_window(app)?;
+    let ui = app.get_webview(UI_LABEL).ok_or(BrowserError::TabNotFound)?;
+    let active = active_tab(app)?;
+    let (bar, page) = window_layout(&window)?;
+    // L'état change avant les webviews : un `relayout` qui passe entre deux appels place déjà
+    // la barre selon le nouvel état.
+    let was_open = view.history_panel.swap(open, Ordering::SeqCst);
+    if was_open != open {
+        // Le bloc `(|| { ... })()` regroupe les appels pour attraper la première erreur.
+        let moved = (|| -> Result<(), BrowserError> {
+            if open {
+                // La barre grandit d'abord (encore cachée sous la page), puis la page disparaît.
+                ui.set_bounds(full_window(bar, page).into())?;
+                active.hide()?;
+            } else {
+                // La page réapparaît d'abord par-dessus la barre, puis la barre rétrécit.
+                active.set_bounds(page.into())?;
+                active.show()?;
+                ui.set_bounds(bar.into())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = moved {
+            // Retour à l'ancien état, et la barre le garde aussi.
+            view.history_panel.store(was_open, Ordering::SeqCst);
+            send_panel_state(app, was_open);
+            return Err(error);
+        }
+        let focus = if open {
+            ui.set_focus()
+        } else {
+            active.set_focus()
+        };
+        if let Err(error) = focus {
+            tracing::warn!(%error, "focus non déplacé");
+        }
+    }
+    // Renvoyé même sans changement : la barre a pu perdre l'état (rechargée, par exemple).
+    send_panel_state(app, open);
+    Ok(())
+}
+
+/// Remet la barre à sa hauteur normale (fermeture du panneau par un changement d'onglet).
+fn shrink_ui<R: Runtime>(app: &AppHandle<R>, bar: Bounds) {
+    if let Some(ui) = app.get_webview(UI_LABEL)
+        && let Err(error) = ui.set_bounds(bar.into())
+    {
+        tracing::warn!(%error, "barre non redimensionnée");
+    }
+}
+
+/// Dit à la barre si le panneau d'historique est ouvert (`{"panel":true}`).
+fn send_panel_state<R: Runtime, M: Manager<R>>(manager: &M, open: bool) {
+    if let Some(json) = to_json(&UiUpdate {
+        panel: Some(open),
+        ..UiUpdate::default()
+    }) {
+        send_to_ui(manager, &json);
+    }
 }
 
 /// Le webview de l'onglet actif.
@@ -307,10 +407,15 @@ fn main_window<R: Runtime>(app: &AppHandle<R>) -> Result<Window<R>, BrowserError
         .ok_or(BrowserError::WindowNotFound)
 }
 
+/// Place de la barre et de la page dans la fenêtre actuelle.
+fn window_layout<R: Runtime>(window: &Window<R>) -> Result<(Bounds, Bounds), BrowserError> {
+    let size = window.inner_size()?.to_logical(window.scale_factor()?);
+    Ok(layout(size))
+}
+
 /// Place de la page dans la fenêtre actuelle.
 fn page_bounds<R: Runtime>(window: &Window<R>) -> Result<Bounds, BrowserError> {
-    let size = window.inner_size()?.to_logical(window.scale_factor()?);
-    Ok(layout(size).1)
+    Ok(window_layout(window)?.1)
 }
 
 /// `about:blank` : aucun appel réseau.
@@ -370,9 +475,16 @@ fn ui_builder<R: Runtime>(app: &AppHandle<R>) -> WebviewBuilder<R> {
             allowed
         })
         .on_page_load(|webview, payload| {
-            // La barre vient d'être (re)chargée : elle ne connaît pas encore les onglets.
+            // La barre vient d'être (re)chargée : elle ne connaît pas encore les onglets, ni
+            // l'état du panneau d'historique.
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 send_full_state(&webview, Focus::Unchanged);
+                let panel_open = webview
+                    .try_state::<ViewLock>()
+                    .is_some_and(|view| view.history_panel.load(Ordering::SeqCst));
+                if panel_open {
+                    send_panel_state(&webview, true);
+                }
             }
         })
 }
@@ -487,24 +599,128 @@ fn on_tab_new_window<R: Runtime>(
 /// `R: Runtime` : le code marche quel que soit le moteur de webview de Tauri (générique). Le
 /// `'_` de `PageLoadPayload<'_>` dit que ce payload emprunte des données (l'URL) que Tauri garde
 /// le temps de l'appel : on peut la lire ici, pas la conserver après.
+///
+/// En fin de chargement d'une page `http`/`https`, lance aussi son enregistrement dans
+/// l'historique (sauf rechargement de la même URL dans cet onglet).
 fn on_tab_page_load<R: Runtime>(webview: &Webview<R>, id: TabId, payload: &PageLoadPayload<'_>) {
     let loading = matches!(payload.event(), PageLoadEvent::Started);
-    let json = with_tabs(webview, |tabs| {
+    // Nettoyée hors du verrou : c'est un peu de travail (analyse de l'URL).
+    let visit_url = if loading {
+        None
+    } else {
+        sanitize_url(payload.url().as_str())
+    };
+    let result = with_tabs(webview, |tabs| {
         tabs.set_loading(id, loading)?;
         // `set_url` coupe l'URL avant de la garder : la barre reçoit la version stockée.
         let tab = tabs.set_url(id, payload.url().as_str())?;
-        to_json(&UiUpdate {
+        let json = to_json(&UiUpdate {
             tab: Some(id),
             url: Some(tab.url()),
             loading: Some(loading),
             ..UiUpdate::default()
-        })
+        });
+        let visit = if loading {
+            tabs.page_left(id);
+            None
+        } else if let Some(number) = tabs.page_loaded(id, visit_url.as_ref()) {
+            // Titre déjà connu de la page (souvent déjà arrivé à la fin du chargement).
+            let title = tabs.get(id).map(|tab| tab.title().to_owned());
+            // `zip` : `Some((url, titre))` seulement si les deux sont là.
+            visit_url
+                .zip(title)
+                .map(|(url, title)| PendingVisit { number, url, title })
+        } else {
+            None
+        };
+        Some((json, visit))
     });
-    match json {
-        Ok(Some(json)) => send_to_ui(webview, &json),
+    match result {
+        Ok(Some((json, visit))) => {
+            if let Some(json) = json {
+                send_to_ui(webview, &json);
+            }
+            if let Some(visit) = visit {
+                record_visit(webview.app_handle().clone(), id, visit);
+            }
+        }
         // Onglet fermé entre-temps : rien à afficher.
         Ok(None) => {}
         Err(error) => tracing::warn!(%error, "état de la page non enregistré"),
+    }
+}
+
+/// Délai avant chaque écriture de titre : les changements de titre rapprochés (page qui fait
+/// clignoter son titre, compteur de messages) sont regroupés en une écriture au plus par
+/// intervalle et par onglet.
+const TITLE_WRITE_DELAY: Duration = Duration::from_millis(500);
+
+/// Une visite à écrire dans l'historique.
+struct PendingVisit {
+    /// Numéro de la visite dans le modèle des onglets.
+    number: VisitNumber,
+    /// URL nettoyée.
+    url: VisitUrl,
+    /// Titre connu à la fin du chargement.
+    title: String,
+}
+
+/// Enregistre la visite `visit` de l'onglet `id` dans l'historique, sur un thread réservé au
+/// code bloquant (I/O disque) : le hook de page qui l'appelle n'attend pas.
+///
+/// Si le titre de la page a changé pendant l'écriture, l'écrivain de titre est lancé.
+fn record_visit<R: Runtime>(app: AppHandle<R>, id: TabId, visit: PendingVisit) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let PendingVisit { number, url, title } = visit;
+        let entry = match history::with_history(&app, |history| {
+            history.record(&url, &title, history::now())
+        }) {
+            Ok(entry) => entry,
+            // Historique désactivé : rien à faire.
+            Err(HistoryAccessError::Unavailable) => return,
+            Err(error) => {
+                log_history_error(&error, "visite non enregistrée");
+                return;
+            }
+        };
+        let start_writer = with_tabs(&app, |tabs| tabs.visit_recorded(id, number, entry, &title));
+        if matches!(start_writer, Ok(true)) {
+            // Déjà sur un thread bloquant : l'écrivain tourne ici.
+            write_titles(&app, id);
+        }
+    });
+}
+
+/// Écrivain de titre de l'onglet `id` (un seul à la fois par onglet, voir
+/// `Tabs::next_title_write`) : toutes les [`TITLE_WRITE_DELAY`], recopie le titre actuel de
+/// l'onglet dans l'entrée de sa visite, jusqu'à ce qu'il n'y ait plus rien à écrire.
+///
+/// Bloquant (attente et I/O disque) : à n'appeler que depuis une tâche `spawn_blocking`.
+fn write_titles<R: Runtime>(app: &AppHandle<R>, id: TabId) {
+    loop {
+        std::thread::sleep(TITLE_WRITE_DELAY);
+        match with_tabs(app, |tabs| tabs.next_title_write(id)) {
+            Ok(Some((entry, title))) => update_visit_title(app, entry, &title),
+            // Plus rien à écrire (ou onglet fermé) : l'écrivain s'arrête.
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
+/// Remplace le titre de l'entrée `entry` (appel bloquant : I/O disque).
+fn update_visit_title<R: Runtime>(app: &AppHandle<R>, entry: EntryId, title: &str) {
+    if let Err(error) = history::with_history(app, |history| history.set_title(entry, title)) {
+        log_history_error(&error, "titre de la visite non enregistré");
+    }
+}
+
+/// Journalise un échec de l'historique, sans détail (pas d'URL ni de chemin).
+fn log_history_error(error: &HistoryAccessError, message: &str) {
+    match error {
+        HistoryAccessError::Unavailable => {}
+        HistoryAccessError::Query(error) => {
+            tracing::warn!(%error, code = ?error.sqlite_code(), "{message}");
+        }
     }
 }
 
@@ -520,9 +736,11 @@ fn on_tab_title_changed<R: Runtime>(webview: &Webview<R>, id: TabId, title: &str
             title: Some(tab.title()),
             ..UiUpdate::default()
         })?;
-        Some((json, window_title))
+        // Le titre complète l'entrée de l'historique de la page affichée (écrivain unique).
+        let start_writer = tabs.title_changed(id);
+        Some((json, window_title, start_writer))
     });
-    let (json, window_title) = match result {
+    let (json, window_title, start_writer) = match result {
         Ok(Some(update)) => update,
         Ok(None) => return,
         Err(error) => {
@@ -536,6 +754,10 @@ fn on_tab_title_changed<R: Runtime>(webview: &Webview<R>, id: TabId, title: &str
         tracing::warn!(%error, "titre de fenêtre non modifié");
     }
     send_to_ui(webview, &json);
+    if start_writer {
+        let app = webview.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || write_titles(&app, id));
+    }
 }
 
 /// Titre de la fenêtre pour un titre de page donné.
@@ -591,6 +813,9 @@ struct UiUpdate<'a> {
     // `Not::not(&false)` vaut vrai : le champ n'est envoyé que s'il vaut `true`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     focus: bool,
+    /// État du panneau d'historique (ouvert ou fermé), envoyé seulement quand il change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    panel: Option<bool>,
 }
 
 /// La liste complète des onglets, sérialisée pour la barre.
@@ -604,6 +829,7 @@ fn full_state_json(tabs: &Tabs, focus: Focus) -> Option<String> {
         title: active.map(Tab::title),
         loading: active.map(Tab::loading),
         focus: focus == Focus::AddressBar,
+        panel: None,
     })
 }
 
@@ -651,7 +877,16 @@ fn relayout<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>) {
             return;
         }
     };
-    let (ui_bounds, page_bounds) = layout(size.to_logical(scale));
+    let (bar, page_bounds) = layout(size.to_logical(scale));
+    // Lecture sans verrou (voir `ViewLock`) : on est sur le thread principal.
+    let panel_open = window
+        .try_state::<ViewLock>()
+        .is_some_and(|view| view.history_panel.load(Ordering::SeqCst));
+    let ui_bounds = if panel_open {
+        full_window(bar, page_bounds)
+    } else {
+        bar
+    };
     for webview in window.webviews() {
         let bounds = if webview.label() == UI_LABEL {
             ui_bounds
@@ -697,6 +932,15 @@ fn layout(window: LogicalSize<f64>) -> (Bounds, Bounds) {
         size: LogicalSize::new(window.width, window.height - ui_height),
     };
     (ui, page)
+}
+
+/// Toute la fenêtre : la place de la barre et de la page réunies (barre agrandie pour le
+/// panneau d'historique).
+fn full_window(bar: Bounds, page: Bounds) -> Bounds {
+    Bounds {
+        position: bar.position,
+        size: LogicalSize::new(bar.size.width, bar.size.height + page.size.height),
+    }
 }
 
 /// Ouvre `url` dans l'onglet actif.
@@ -745,7 +989,7 @@ pub fn reload<R: Runtime>(app: &AppHandle<R>) -> Result<(), BrowserError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Focus, UI_HEIGHT, UiUpdate, full_state_json, is_navigation_allowed,
+        Focus, UI_HEIGHT, UiUpdate, full_state_json, full_window, is_navigation_allowed,
         is_ui_navigation_allowed, layout, tab_id_from_label, tab_label, window_title,
     };
     use quill_core::tabs::{TabId, Tabs};
@@ -844,6 +1088,25 @@ mod tests {
         let (ui, page) = layout(LogicalSize::new(300.0, 10.0));
         assert!((ui.size.height - 10.0).abs() < f64::EPSILON);
         assert!(page.size.height.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn full_window_covers_bar_and_page() {
+        let (ui, page) = layout(LogicalSize::new(1000.0, 600.0));
+        let full = full_window(ui, page);
+        assert!(full.position.x.abs() < f64::EPSILON);
+        assert!(full.position.y.abs() < f64::EPSILON);
+        assert!((full.size.width - 1000.0).abs() < f64::EPSILON);
+        assert!((full.size.height - 600.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn panel_state_is_sent_alone() {
+        let update = UiUpdate {
+            panel: Some(true),
+            ..UiUpdate::default()
+        };
+        assert_eq!(serde_json::to_string(&update).unwrap(), r#"{"panel":true}"#);
     }
 
     #[test]
