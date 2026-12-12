@@ -53,8 +53,8 @@ Je vérifierai et installerai si besoin, en Remote Control :
 - `cargo install tauri-cli --version "^2" --locked` (2.13.0) ;
 - `cargo install cargo-deny --locked` (0.22.3).
 
-Dossier du projet : clone du dépôt dans `C:\Users\Rize\Documents\quill`, à côté de tes autres
-projets.
+Dossier du projet : clone du dépôt dans `G:\Projects\quill` (dossier choisi par Ilane ;
+Rust et les outils cargo sont installés dans `G:\Rust`, le disque C: étant plein).
 
 ## Approche écartée
 
@@ -72,7 +72,7 @@ projets.
 
 ## Vérification
 
-En Remote Control sur le PC, dans `C:\Users\Rize\Documents\quill` :
+En Remote Control sur le PC, dans `G:\Projects\quill` :
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
