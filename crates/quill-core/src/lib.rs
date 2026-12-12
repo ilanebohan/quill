@@ -4,7 +4,7 @@
 //! un simple `cargo test`. Les commandes Tauri (dans `src-tauri`) ne font qu'appeler ce code.
 
 /// Nom du navigateur, tel qu'affiché à l'utilisateur.
-pub const APP_NAME:&str="Quill";
+pub const APP_NAME: &str = "Quill";
 
 #[cfg(test)]
 mod tests {
