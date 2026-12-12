@@ -9,7 +9,15 @@ use std::error::Error;
 ///
 /// Une commande ajoutée au code DOIT être ajoutée ici, sinon Tauri la laisserait appelable sans
 /// passer par les capabilities.
-const APP_COMMANDS: &[&str] = &["navigate", "go_back", "go_forward", "reload"];
+const APP_COMMANDS: &[&str] = &[
+    "navigate",
+    "go_back",
+    "go_forward",
+    "reload",
+    "tab_open",
+    "tab_close",
+    "tab_activate",
+];
 
 // `main` renvoie un `Result` : en cas d'erreur, cargo affiche le message et le build échoue,
 // sans `unwrap` ni `panic!`.
