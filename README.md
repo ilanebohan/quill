@@ -42,8 +42,9 @@ Le niveau de logs se règle avec `RUST_LOG` (par défaut `info`), par exemple `R
 
 ## Vérifications
 
-À lancer avant chaque PR. La CI GitHub (`.github/workflows/ci.yml`) lance les mêmes vérifications
-sur Windows et Linux à chaque PR vers `main` :
+À lancer avant chaque PR. La CI GitHub (`.github/workflows/ci.yml`) lance ces quatre vérifications
+à chaque PR vers `main` (clippy et tests sur Windows et Linux, fmt et cargo deny sur Linux).
+`cargo tauri build` reste manuel :
 
 ```sh
 cargo fmt --all -- --check
